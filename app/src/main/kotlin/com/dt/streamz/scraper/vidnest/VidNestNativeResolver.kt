@@ -81,6 +81,13 @@ object VidNestNativeResolver {
             .build()
     }
 
+    // The web resolver reports a shared provider incident explicitly. Keep
+    // that signal for the retry window instead of asking every provider in
+    // sequence on every title/episode request. This lets the direct embed
+    // fallback take over promptly while the upstream incident recovers.
+    @Volatile
+    private var nativePausedUntilMs: Long = 0L
+
     suspend fun resolveMovie(tmdbId: String): StreamSource? =
         resolve("movie", tmdbId, null, null)
 
@@ -88,6 +95,7 @@ object VidNestNativeResolver {
         resolve("tv", tmdbId, season, episode)
 
     suspend fun resolveAnimeDub(anilistId: String, episode: Int = 1): StreamSource? = withContext(Dispatchers.IO) {
+        if (nativeResolutionPaused()) return@withContext null
         if (!anilistId.matches(Regex("\\d+"))) return@withContext null
         val endpoint = "$API_BASE/anime/$anilistId/$episode/dub?server=gogoanime"
         val payload = getJson(endpoint) ?: return@withContext null
@@ -115,9 +123,11 @@ object VidNestNativeResolver {
         season: String?,
         episode: String?,
     ): StreamSource? = withContext(Dispatchers.IO) {
+        if (nativeResolutionPaused()) return@withContext null
         if (!tmdbId.matches(Regex("\\d+"))) return@withContext null
         val deadline = System.currentTimeMillis() + PROVIDER_BUDGET_MS
         for (provider in PROVIDERS) {
+            if (nativeResolutionPaused()) break
             if (System.currentTimeMillis() >= deadline) break
             val result = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
                 resolveProvider(kind, tmdbId, season, episode, provider)
@@ -130,6 +140,9 @@ object VidNestNativeResolver {
         }
         null
     }
+
+    private fun nativeResolutionPaused(): Boolean =
+        System.currentTimeMillis() < nativePausedUntilMs
 
     private fun resolveProvider(
         kind: String,
@@ -243,11 +256,31 @@ object VidNestNativeResolver {
             .header("User-Agent", Http.DESKTOP_UA)
             .build()
         resolverClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                if (response.code == 503) {
+                    val incident = runCatching {
+                        Http.json.parseToJsonElement(body) as? JsonObject
+                    }.getOrNull()
+                    if (incident?.get("code").textOrNull() == "provider_playback_paused") {
+                        val retrySeconds = incident?.get("retryAfterSeconds")
+                            .textOrNull()
+                            ?.toLongOrNull()
+                            ?.coerceIn(5L, 120L)
+                            ?: 20L
+                        nativePausedUntilMs = maxOf(
+                            nativePausedUntilMs,
+                            System.currentTimeMillis() + retrySeconds * 1_000L,
+                        )
+                        Log.w(
+                            TAG,
+                            "native resolver paused by shared incident for ${retrySeconds}s",
+                        )
+                    }
+                }
                 Log.w(TAG, "resolver HTTP ${response.code}")
                 return@use null
             }
-            val body = response.body?.string().orEmpty()
             Http.json.parseToJsonElement(body) as? JsonObject
         }
     }.onFailure { Log.w(TAG, "resolver request failed", it) }.getOrNull()
