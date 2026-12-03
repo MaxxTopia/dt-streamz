@@ -52,6 +52,10 @@ object VidNestNativeResolver {
         "lamda",
     )
 
+    // Aniwave currently publishes the most stable title-bound anime HLS edge;
+    // Gogo remains the independent fallback for the same audio contract.
+    private val ANIME_PROVIDERS = listOf("aniwave", "gogoanime")
+
     /** The relay policy's exact hosts plus its intentionally narrow suffixes. */
     private val EXACT_MEDIA_HOSTS = setOf(
         "tiktoks.animanga.fun",
@@ -94,28 +98,45 @@ object VidNestNativeResolver {
     suspend fun resolveTv(tmdbId: String, season: String, episode: String): StreamSource? =
         resolve("tv", tmdbId, season, episode)
 
-    suspend fun resolveAnimeDub(anilistId: String, episode: Int = 1): StreamSource? = withContext(Dispatchers.IO) {
+    suspend fun resolveAnime(
+        anilistId: String,
+        episode: Int = 1,
+        audio: String,
+    ): StreamSource? = withContext(Dispatchers.IO) {
         if (nativeResolutionPaused()) return@withContext null
         if (!anilistId.matches(Regex("\\d+"))) return@withContext null
-        val endpoint = "$API_BASE/anime/$anilistId/$episode/dub?server=gogoanime"
-        val payload = getJson(endpoint) ?: return@withContext null
-        val candidates = candidates(payload)
-        for (candidate in candidates) {
-            if (!isAllowedSource(candidate.url)) continue
-            if (!isHls(candidate)) continue
-            val relayUrl = relayUrl(candidate.url, candidate.headers)
-            if (!probeHls(relayUrl)) continue
-            return@withContext StreamSource(
-                url = relayUrl,
-                kind = StreamKind.Hls,
-                quality = candidate.quality ?: "1080p",
-                headers = emptyMap(),
-                captionsDefaultOn = false,
-                serverLabel = "MegaVid · English Dub",
-            )
+        val normalizedAudio = audio.trim().lowercase()
+            .takeIf { it == "dub" || it == "sub" }
+            ?: return@withContext null
+        for (provider in ANIME_PROVIDERS) {
+            if (nativeResolutionPaused()) break
+            val endpoint = "$API_BASE/anime/$anilistId/$episode/$normalizedAudio?server=$provider"
+            val payload = getJson(endpoint) ?: continue
+            for (candidate in candidates(payload)) {
+                if (!isAllowedSource(candidate.url)) continue
+                if (!isHls(candidate)) continue
+                val relayUrl = relayUrl(candidate.url, candidate.headers)
+                if (!probeHls(relayUrl)) continue
+                val isDub = normalizedAudio == "dub"
+                return@withContext StreamSource(
+                    url = relayUrl,
+                    kind = StreamKind.Hls,
+                    quality = candidate.quality ?: "1080p",
+                    headers = emptyMap(),
+                    captionsDefaultOn = !isDub,
+                    serverLabel = if (isDub) {
+                        "MegaVid · English Dub"
+                    } else {
+                        "MegaVid · Japanese / Subtitles"
+                    },
+                )
+            }
         }
         null
     }
+
+    suspend fun resolveAnimeDub(anilistId: String, episode: Int = 1): StreamSource? =
+        resolveAnime(anilistId, episode, "dub")
 
     private suspend fun resolve(
         kind: String,
@@ -370,9 +391,11 @@ object VidNestNativeResolver {
             || host.endsWith(".tiktokcdn.com")
             || host.endsWith(".qixno442run.com")
             || host.endsWith(".rasta428jem.com")
+            || host.endsWith(".dragonbyte.cc")
             || host.endsWith(".workers.dev")
         if (!hostAllowed) return false
-        return path.endsWith(".m3u8")
+        val normalizedUrl = url.lowercase()
+        return normalizedUrl.contains(".m3u8")
             || path.contains("/hls/")
             || host == "megacloud.animanga.fun"
             || host == "upcloud.animanga.fun"

@@ -177,22 +177,27 @@ class AniListProvider : Provider {
             serverLabel = label,
             headers = mapOf("Referer" to "https://vidnest.fun/"),
         )
-        // For Naruto: Shippuden, MegaPlay provides the direct dub HLS.
-        // For other anime (such as Street Fighter II), VidNestNativeResolver queries
-        // the first-party gogoanime/megavid relay endpoint for direct popup-free playback.
-        val nativeDub = if (titleId == NARUTO_FALLBACK_ID) {
-            MegaPlayResolver.resolveNarutoDub(titleId, ep)
-        } else {
-            VidNestNativeResolver.resolveAnimeDub(titleId, ep)
-        }
+        // Prefer the first-party gogoanime/megavid relay for every anime,
+        // including Naruto. The old Naruto-only MegaPlay AJAX response changed
+        // shape and no longer exposes `sources.file`, while this route currently
+        // returns a probed HLS source that bypasses the stale VidNest 404 shell.
+        // Keep MegaPlay as a narrow backup in case its source contract recovers.
+        val nativeDub = VidNestNativeResolver.resolveAnime(titleId, ep, "dub")
+            ?: if (titleId == NARUTO_FALLBACK_ID) {
+                MegaPlayResolver.resolveNarutoDub(titleId, ep)
+            } else {
+                null
+            }
+        val nativeSub = VidNestNativeResolver.resolveAnime(titleId, ep, "sub")
         DebugLog.i(
             TAG,
             "streams($titleId ep=$ep) -> " +
-                if (nativeDub != null) "native Dub + VidNest Dub/Sub"
+                if (nativeDub != null || nativeSub != null) "native Dub/Sub + VidNest fallbacks"
                 else "VidNest English Dub + original audio",
         )
         return listOfNotNull(
             nativeDub,
+            nativeSub,
             src("VidNest - English Dub", "dub"),
             src("Original Japanese Audio + Subtitles", "sub"),
         )
