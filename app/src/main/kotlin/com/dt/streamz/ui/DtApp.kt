@@ -134,6 +134,30 @@ fun DtApp() {
     // Prevent repeated OK presses from launching several concurrent YouTube
     // resolvers while the first native source is still being selected.
     var youtubeOpeningId by remember { mutableStateOf<String?>(null) }
+    // The same guard applies to Resume and episode buttons. TV remotes can
+    // repeat an OK press while a provider is resolving; one pending route is
+    // enough and prevents duplicate players/source pickers.
+    var openingPlaybackKey by remember { mutableStateOf<String?>(null) }
+
+    fun beginPlayback(key: String, work: suspend () -> Unit) {
+        if (openingPlaybackKey != null) return
+        openingPlaybackKey = key
+        Toast.makeText(ctx, "Opening playback…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            try {
+                work()
+            } finally {
+                if (openingPlaybackKey == key) openingPlaybackKey = null
+            }
+        }
+    }
+
+    fun playbackFailureMessage(error: Throwable?): String {
+        val message = error?.message?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        return message.takeIf { it.isNotBlank() }
+            ?.take(360)
+            ?: "No verified playable source was returned by the provider."
+    }
 
     // Central source -> route: single source plays; explicit Sub/Dub variants
     // always stay a user choice. Older builds stored a global audio preference
@@ -142,12 +166,21 @@ fun DtApp() {
     fun routeForSources(
         label: String, sources: List<StreamSource>,
         pid: String?, tid: String?, eid: String?, startMs: Long = 0,
+        failureReason: String? = null,
     ): Route? {
         if (sources.isEmpty()) {
-            Toast.makeText(ctx, "No source — title may be gone", Toast.LENGTH_SHORT).show()
+            val reason = failureReason?.trim()?.takeIf { it.isNotBlank() }
+                ?: "No verified playable source was returned. The episode may be unreleased, that audio mode may be unavailable, or the provider may be rate-limited."
+            Toast.makeText(ctx, "Playback unavailable: $reason", Toast.LENGTH_LONG).show()
             com.dt.streamz.diag.Telemetry.report(
                 "no_source",
-                mapOf("provider" to pid, "title" to tid, "episode" to eid, "label" to label),
+                mapOf(
+                    "provider" to pid,
+                    "title" to tid,
+                    "episode" to eid,
+                    "label" to label,
+                    "reason" to reason,
+                ),
             )
             return null
         }
@@ -199,9 +232,24 @@ fun DtApp() {
                 watchedEpisodeIds = existing?.completedEpisodeIds()?.toList().orEmpty(),
             ),
         )
-        val sources = Binge.takeStreams(pid, tid, ep.id)
-            ?: runCatching { registry.get(pid).streams(tid, ep) }.getOrDefault(emptyList())
-        val r = routeForSources("$titleName · $episodeLabel", sources, pid, tid, ep.id) ?: return
+        val label = "$titleName · $episodeLabel"
+        val cachedSources = Binge.peekStreams(pid, tid, ep.id)
+        val sourcesResult = cachedSources?.let { Result.success<List<StreamSource>>(it) }
+            ?: runCatching { registry.get(pid).streams(tid, ep) }
+        val sources = sourcesResult.getOrElse { error ->
+            Log.w(TAG, "streams() failed for $pid:$tid:${ep.id}", error)
+            routeForSources(
+                label,
+                emptyList(),
+                pid,
+                tid,
+                ep.id,
+                failureReason = playbackFailureMessage(error),
+            )
+            return
+        }
+        if (sources.isNotEmpty()) Binge.cacheStreams(pid, tid, ep.id, sources)
+        val r = routeForSources(label, sources, pid, tid, ep.id) ?: return
         if (replace) replaceTop(r) else push(r)
     }
 
@@ -379,11 +427,34 @@ fun DtApp() {
                     scope.launch { app.continueWatching.remove(entry.providerId, entry.titleId) }
                 },
                 onResume = { entry ->
-                    scope.launch {
+                    beginPlayback("resume:${entry.providerId}:${entry.titleId}:${entry.episodeId}") {
                         // The store normally canonicalizes known aliases, but
                         // normalize again at this boundary so an old in-memory
                         // row can never route through a stale provider key.
                         val resumeEntry = entry.canonicalizedForCatalog()
+                        // A source resolved during this process is already
+                        // title/episode-bound and has passed the media probe.
+                        // Route it before reloading catalog metadata so Resume
+                        // is immediate; the full identity check remains the
+                        // fallback after a process restart or cache expiry.
+                        if (!isFinished(resumeEntry)) {
+                            val cachedSources = Binge.peekStreams(
+                                resumeEntry.providerId,
+                                resumeEntry.titleId,
+                                resumeEntry.episodeId,
+                            )
+                            if (cachedSources != null) {
+                                routeForSources(
+                                    resumeEntry.titleName,
+                                    cachedSources,
+                                    resumeEntry.providerId,
+                                    resumeEntry.titleId,
+                                    resumeEntry.episodeId,
+                                    resumeStartMs(resumeEntry, resumeEntry.episodeId),
+                                )?.let { push(it) }
+                                return@beginPlayback
+                            }
+                        }
                         // Continue Watching is persisted across process restarts,
                         // while several providers keep search metadata only in
                         // memory. Re-hydrate and verify the canonical title
@@ -394,15 +465,15 @@ fun DtApp() {
                         if (provider == null) {
                             app.continueWatching.remove(resumeEntry.providerId, resumeEntry.titleId)
                             Toast.makeText(ctx, "Saved item was removed because its source is no longer available", Toast.LENGTH_SHORT).show()
-                            return@launch
+                            return@beginPlayback
                         }
                         val details = Binge.details(provider, resumeEntry.titleId)
                         if (details == null) {
                             // API unreachable — do NOT delete the entry. The
                             // user can retry once the source comes back online.
                             Log.w(TAG, "resume deferred: details unavailable for ${resumeEntry.providerId}:${resumeEntry.titleId}")
-                            Toast.makeText(ctx, "Couldn't reach the source — try again later", Toast.LENGTH_SHORT).show()
-                            return@launch
+                            Toast.makeText(ctx, "Resume unavailable: catalog metadata did not respond; your progress was kept", Toast.LENGTH_LONG).show()
+                            return@beginPlayback
                         }
                         if (details.providerId != resumeEntry.providerId ||
                             details.id != resumeEntry.titleId ||
@@ -411,7 +482,7 @@ fun DtApp() {
                             Log.e(TAG, "resume refused: saved title identity did not match ${resumeEntry.providerId}:${resumeEntry.titleId}")
                             app.continueWatching.remove(resumeEntry.providerId, resumeEntry.titleId)
                             Toast.makeText(ctx, "Saved item no longer matches its source and was removed", Toast.LENGTH_SHORT).show()
-                            return@launch
+                            return@beginPlayback
                         }
                         val savedKind = resumeEntry.kind?.let { raw ->
                             runCatching { MediaKind.valueOf(raw) }.getOrNull()
@@ -424,7 +495,7 @@ fun DtApp() {
                             )
                             app.continueWatching.remove(resumeEntry.providerId, resumeEntry.titleId)
                             Toast.makeText(ctx, "This saved entry was invalid and was removed", Toast.LENGTH_SHORT).show()
-                            return@launch
+                            return@beginPlayback
                         }
                         val ep = details.episodes.firstOrNull { it.id == resumeEntry.episodeId }
                         if (ep == null) {
@@ -435,7 +506,7 @@ fun DtApp() {
                             )
                             app.continueWatching.remove(resumeEntry.providerId, resumeEntry.titleId)
                             Toast.makeText(ctx, "This saved episode is no longer available", Toast.LENGTH_SHORT).show()
-                            return@launch
+                            return@beginPlayback
                         }
 
                         // Persist the verified identity/title/poster after a
@@ -462,25 +533,43 @@ fun DtApp() {
                                     details.title, details.poster ?: entry.poster,
                                     details.kind.name,
                                 )
-                                return@launch
+                                return@beginPlayback
                             }
                             // Last episode -> replay the exact verified episode.
                         }
 
                         val resumeMs = resumeStartMs(verifiedEntry, ep.id)
-                        val sourcesResult = runCatching { provider.streams(verifiedEntry.titleId, ep) }
-                        val sources = sourcesResult.getOrNull()
-                        if (sources == null) {
-                            val error = sourcesResult.exceptionOrNull()
+                        val cachedSources = Binge.peekStreams(verifiedEntry.providerId, verifiedEntry.titleId, ep.id)
+                        val sourcesResult = cachedSources?.let {
+                            Result.success<List<StreamSource>>(it)
+                        } ?: runCatching { provider.streams(verifiedEntry.titleId, ep) }
+                        val sources = sourcesResult.getOrElse { error ->
                             Log.w(TAG, "resume failed", error)
-                            Toast.makeText(ctx, "Couldn't resume: ${error?.message ?: "source unavailable"}", Toast.LENGTH_SHORT).show()
-                            return@launch
+                            routeForSources(
+                                "${details.title} · ${ep.displayLabel()}",
+                                emptyList(),
+                                verifiedEntry.providerId,
+                                verifiedEntry.titleId,
+                                ep.id,
+                                resumeMs,
+                                playbackFailureMessage(error),
+                            )
+                            return@beginPlayback
                         }
                         if (sources.isEmpty()) {
                             Log.e(TAG, "resume refused: provider returned no verified sources for ${verifiedEntry.providerId}:${verifiedEntry.titleId}:${ep.id}")
-                            Toast.makeText(ctx, "This title has no verified playback source right now", Toast.LENGTH_SHORT).show()
-                            return@launch
+                            routeForSources(
+                                "${details.title} · ${ep.displayLabel()}",
+                                emptyList(),
+                                verifiedEntry.providerId,
+                                verifiedEntry.titleId,
+                                ep.id,
+                                resumeMs,
+                                "The provider returned no verified source for this episode.",
+                            )
+                            return@beginPlayback
                         }
+                        Binge.cacheStreams(verifiedEntry.providerId, verifiedEntry.titleId, ep.id, sources)
                         routeForSources(
                             "${details.title} · ${ep.displayLabel()}", sources,
                             verifiedEntry.providerId, verifiedEntry.titleId, ep.id, resumeMs,
@@ -495,7 +584,7 @@ fun DtApp() {
                     providerId = r.providerId,
                     titleId = r.titleId,
                     onPlayEpisode = { titleId, ep, providerId, titleName, poster, kind ->
-                        scope.launch {
+                        beginPlayback("episode:$providerId:$titleId:${ep.id}") {
                             // Resume if we left this exact episode partway through.
                             val existing = app.continueWatching.find(providerId, titleId)
                             val resumeMs = resumeStartMs(existing, ep.id)
@@ -516,17 +605,40 @@ fun DtApp() {
                                     watchedEpisodeIds = existing?.completedEpisodeIds()?.toList().orEmpty(),
                                 ),
                             )
-                            runCatching { registry.get(providerId).streams(titleId, ep) }
-                                .onSuccess { sources ->
-                                    routeForSources(
-                                        "$titleName · ${ep.displayLabel()}", sources,
-                                        providerId, titleId, ep.id, resumeMs,
-                                    )?.let { push(it) }
-                                }
-                                .onFailure {
-                                    Log.w(TAG, "streams() failed", it)
-                                    Toast.makeText(ctx, "Couldn't fetch stream: ${it.message}", Toast.LENGTH_SHORT).show()
-                                }
+                            val cachedSources = Binge.peekStreams(providerId, titleId, ep.id)
+                            val sourcesResult = cachedSources?.let {
+                                Result.success<List<StreamSource>>(it)
+                            } ?: runCatching { registry.get(providerId).streams(titleId, ep) }
+                            val sources = sourcesResult.getOrElse { error ->
+                                Log.w(TAG, "streams() failed", error)
+                                routeForSources(
+                                    "$titleName · ${ep.displayLabel()}",
+                                    emptyList(),
+                                    providerId,
+                                    titleId,
+                                    ep.id,
+                                    resumeMs,
+                                    playbackFailureMessage(error),
+                                )
+                                return@beginPlayback
+                            }
+                            if (sources.isEmpty()) {
+                                routeForSources(
+                                    "$titleName · ${ep.displayLabel()}",
+                                    emptyList(),
+                                    providerId,
+                                    titleId,
+                                    ep.id,
+                                    resumeMs,
+                                    "The provider returned no verified source for this episode.",
+                                )
+                                return@beginPlayback
+                            }
+                            Binge.cacheStreams(providerId, titleId, ep.id, sources)
+                            routeForSources(
+                                "$titleName · ${ep.displayLabel()}", sources,
+                                providerId, titleId, ep.id, resumeMs,
+                            )?.let { push(it) }
                         }
                     },
                 )

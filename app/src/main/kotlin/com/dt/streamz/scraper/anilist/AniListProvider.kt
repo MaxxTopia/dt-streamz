@@ -199,26 +199,45 @@ class AniListProvider : Provider {
         // returns a probed HLS source that bypasses the stale VidNest 404 shell.
         // Do not append the old direct embed: when a dub is not published
         // upstream it only creates a misleading 404 option in the picker.
-        val (nativeDub, nativeSub) = coroutineScope {
+        val (dubResolution, subResolution) = coroutineScope {
             val dub = async {
-                VidNestNativeResolver.resolveAnime(titleId, ep, "dub")
-                    ?: if (titleId == NARUTO_FALLBACK_ID) {
-                        MegaPlayResolver.resolveNarutoDub(titleId, ep)
-                    } else {
-                        null
-                    }
+                VidNestNativeResolver.resolveAnimeWithReason(titleId, ep, "dub")
             }
             val sub = async {
-                VidNestNativeResolver.resolveAnime(titleId, ep, "sub")
+                VidNestNativeResolver.resolveAnimeWithReason(titleId, ep, "sub")
             }
             dub.await() to sub.await()
         }
+        val fallbackDub = if (dubResolution.source == null && titleId == NARUTO_FALLBACK_ID) {
+            runCatching { MegaPlayResolver.resolveNarutoDub(titleId, ep) }.getOrNull()
+        } else {
+            null
+        }
+        val nativeDub = dubResolution.source ?: fallbackDub
+        val nativeSub = subResolution.source
         DebugLog.i(
             TAG,
             "streams($titleId ep=$ep) -> " +
                 if (nativeDub != null || nativeSub != null) "native Dub/Sub"
                 else "no verified native source",
         )
+        if (nativeDub == null && nativeSub == null) {
+            val reasons = buildList {
+                dubResolution.failureReason?.let { add("English Dub: $it") }
+                subResolution.failureReason?.let { add("Japanese / Subtitles: $it") }
+                if (titleId == NARUTO_FALLBACK_ID && fallbackDub == null) {
+                    add("Naruto's secondary dub route also returned no verified source")
+                }
+            }.joinToString("; ")
+            throw IllegalStateException(
+                "Playback unavailable for episode $ep. " +
+                    if (reasons.isBlank()) {
+                        "Approved providers returned no verified playable source."
+                    } else {
+                        reasons
+                    },
+            )
+        }
         return listOfNotNull(nativeDub, nativeSub)
     }
 

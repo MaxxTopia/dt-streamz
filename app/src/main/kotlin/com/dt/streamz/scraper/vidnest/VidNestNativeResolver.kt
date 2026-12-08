@@ -94,6 +94,12 @@ object VidNestNativeResolver {
     @Volatile
     private var nativePausedUntilMs: Long = 0L
 
+    /** A source plus a short, user-safe explanation when admission failed. */
+    data class AnimeResolution(
+        val source: StreamSource? = null,
+        val failureReason: String? = null,
+    )
+
     suspend fun resolveMovie(tmdbId: String): StreamSource? =
         resolve("movie", tmdbId, null, null)
 
@@ -104,26 +110,53 @@ object VidNestNativeResolver {
         anilistId: String,
         episode: Int = 1,
         audio: String,
-    ): StreamSource? = withContext(Dispatchers.IO) {
-        if (nativeResolutionPaused()) return@withContext null
-        if (!anilistId.matches(Regex("\\d+"))) return@withContext null
-        val normalizedAudio = audio.trim().lowercase()
-            .takeIf { it == "dub" || it == "sub" }
-            ?: return@withContext null
+    ): StreamSource? = resolveAnimeWithReason(anilistId, episode, audio).source
+
+    suspend fun resolveAnimeWithReason(
+        anilistId: String,
+        episode: Int = 1,
+        audio: String,
+    ): AnimeResolution = withContext(Dispatchers.IO) {
+        if (nativeResolutionPaused()) {
+            return@withContext AnimeResolution(
+                failureReason = "The shared playback route is temporarily paused while providers recover. Retry in a moment.",
+            )
+        }
+        if (!anilistId.matches(Regex("\\d+")) || episode < 1) {
+            return@withContext AnimeResolution(
+                failureReason = "The anime or episode id is invalid, so no playback route can be opened.",
+            )
+        }
+        val normalizedAudio = audio.trim().lowercase().takeIf { it == "dub" || it == "sub" }
+            ?: return@withContext AnimeResolution(
+                failureReason = "The requested audio mode is invalid. Choose English Dub or Japanese / Subtitles.",
+            )
         val deadline = System.currentTimeMillis() + PROVIDER_BUDGET_MS
+        val failures = mutableListOf<String>()
         for (provider in ANIME_PROVIDERS) {
-            if (nativeResolutionPaused()) break
-            if (System.currentTimeMillis() >= deadline) break
+            if (nativeResolutionPaused()) {
+                failures += "the shared playback route is temporarily paused while providers recover"
+                break
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                failures += "the provider lookup exceeded its 15 second budget"
+                break
+            }
             val result = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
                 resolveAnimeProvider(anilistId, episode, normalizedAudio, provider)
-            }
-            if (result != null) {
+            } ?: AnimeResolution(failureReason = "the provider timed out after 8 seconds")
+            if (result.source != null) {
                 Log.i(TAG, "admitted native anime/$anilistId/$episode via $provider")
                 return@withContext result
             }
+            result.failureReason?.let { failures += "$provider: $it" }
             Log.w(TAG, "native anime provider rejected id=$anilistId episode=$episode provider=$provider")
         }
-        null
+        AnimeResolution(
+            failureReason = failures.distinct().joinToString("; ").ifBlank {
+                "approved anime providers returned no verified playable source for this episode"
+            },
+        )
     }
 
     suspend fun resolveAnimeDub(anilistId: String, episode: Int = 1): StreamSource? =
@@ -134,30 +167,51 @@ object VidNestNativeResolver {
         episode: Int,
         audio: String,
         provider: String,
-    ): StreamSource? {
+    ): AnimeResolution {
         val endpoint = "$API_BASE/anime/$anilistId/$episode/$audio?server=$provider"
-        val payload = getJson(endpoint) ?: return null
-        for (candidate in candidates(payload)) {
+        val response = getJsonWithReason(endpoint)
+        val payload = response.payload ?: return AnimeResolution(
+            failureReason = response.reason ?: "provider returned no playback data",
+        )
+        val candidateList = candidates(payload)
+        if (candidateList.isEmpty()) {
+            return AnimeResolution(
+                failureReason = "provider returned no candidate source for this episode (it may not be released in this audio mode)",
+            )
+        }
+        var probeFailed = false
+        for (candidate in candidateList) {
             if (!isAllowedSource(candidate.url)) continue
             if (!isHls(candidate)) continue
             val relayUrl = relayUrl(candidate.url, candidate.headers)
-            if (!probeHls(relayUrl)) continue
+            if (!probeHls(relayUrl)) {
+                probeFailed = true
+                continue
+            }
             val isDub = audio == "dub"
-            return StreamSource(
-                url = relayUrl,
-                kind = StreamKind.Hls,
-                quality = candidate.quality ?: "1080p",
-                headers = emptyMap(),
-                subtitles = subtitleTracks(payload, candidate.headers),
-                captionsDefaultOn = !isDub,
-                serverLabel = if (isDub) {
-                    "MegaVid · English Dub"
-                } else {
-                    "MegaVid · Japanese / Subtitles"
-                },
+            return AnimeResolution(
+                source = StreamSource(
+                    url = relayUrl,
+                    kind = StreamKind.Hls,
+                    quality = candidate.quality ?: "1080p",
+                    headers = emptyMap(),
+                    subtitles = subtitleTracks(payload, candidate.headers),
+                    captionsDefaultOn = !isDub,
+                    serverLabel = if (isDub) {
+                        "MegaVid · English Dub"
+                    } else {
+                        "MegaVid · Japanese / Subtitles"
+                    },
+                ),
             )
         }
-        return null
+        return AnimeResolution(
+            failureReason = if (probeFailed) {
+                "provider returned a source, but its HLS playlist or media segment failed the playback probe"
+            } else {
+                "provider returned no allowed HLS source for this episode"
+            },
+        )
     }
 
     private suspend fun resolve(
@@ -297,7 +351,14 @@ object VidNestNativeResolver {
         )
     }
 
-    private fun getJson(url: String): JsonObject? = runCatching {
+    private data class JsonResponse(
+        val payload: JsonObject?,
+        val reason: String? = null,
+    )
+
+    private fun getJson(url: String): JsonObject? = getJsonWithReason(url).payload
+
+    private fun getJsonWithReason(url: String): JsonResponse = runCatching {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
@@ -306,6 +367,11 @@ object VidNestNativeResolver {
         resolverClient.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
+                val reason = when (response.code) {
+                    404 -> "provider returned 404: no verified source exists for this episode"
+                    403, 429 -> "provider is rate-limited right now (HTTP ${response.code})"
+                    else -> "provider returned HTTP ${response.code} while resolving this episode"
+                }
                 if (response.code == 503) {
                     val incident = runCatching {
                         Http.json.parseToJsonElement(body) as? JsonObject
@@ -324,14 +390,31 @@ object VidNestNativeResolver {
                             TAG,
                             "native resolver paused by shared incident for ${retrySeconds}s",
                         )
+                        return@use JsonResponse(
+                            payload = null,
+                            reason = "the shared playback route is temporarily paused while providers recover",
+                        )
                     }
                 }
                 Log.w(TAG, "resolver HTTP ${response.code}")
-                return@use null
+                return@use JsonResponse(payload = null, reason = reason)
             }
-            Http.json.parseToJsonElement(body) as? JsonObject
+            val payload = runCatching {
+                Http.json.parseToJsonElement(body) as? JsonObject
+            }.getOrNull()
+            if (payload == null) {
+                JsonResponse(payload = null, reason = "provider returned invalid playback data")
+            } else {
+                JsonResponse(payload = payload)
+            }
         }
-    }.onFailure { Log.w(TAG, "resolver request failed", it) }.getOrNull()
+    }.onFailure { Log.w(TAG, "resolver request failed", it) }
+        .getOrElse { error ->
+            JsonResponse(
+                payload = null,
+                reason = "provider request failed: ${error.message?.takeIf { it.isNotBlank() } ?: "network error"}",
+            )
+        }
 
     private fun relayUrl(source: String, headers: Map<String, String>): String =
         Uri.parse(RELAY_ENDPOINT).buildUpon()

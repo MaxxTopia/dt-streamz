@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.dt.streamz.data.TitleDetails
+import com.dt.streamz.scraper.Binge
 import com.dt.streamz.scraper.ProviderRegistry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,8 +33,14 @@ class DetailsViewModel(
     fun load() {
         _state.value = DetailsState.Loading
         viewModelScope.launch {
-            runCatching { registry.get(providerId).details(titleId) }
-                .onSuccess { _state.value = DetailsState.Loaded(it) }
+            runCatching {
+                val provider = registry.get(providerId)
+                provider to provider.details(titleId)
+            }
+                .onSuccess { (provider, details) ->
+                    Binge.cacheDetails(provider, details)
+                    _state.value = DetailsState.Loaded(details)
+                }
                 .onFailure { _state.value = DetailsState.Error(it.message ?: "load failed") }
         }
     }

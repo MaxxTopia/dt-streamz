@@ -40,6 +40,12 @@ object Binge {
             ?.also { detailsCache[k] = CachedDetails(it, now) }
     }
 
+    /** Store details that a screen has already loaded so Continue Watching can
+     * validate the saved episode without performing the same metadata request. */
+    fun cacheDetails(provider: Provider, details: TitleDetails) {
+        detailsCache["${provider.id}:${details.id}"] = CachedDetails(details, now)
+    }
+
     /** Resolve + stash the episode after [currentEpId]. Best-effort, no-op on miss. */
     suspend fun prefetchNext(provider: Provider, titleId: String, currentEpId: String) {
         val d = details(provider, titleId) ?: return
@@ -55,6 +61,24 @@ object Binge {
         } finally {
             lock.unlock()
         }
+    }
+
+    /** Keep a just-resolved episode hot for Resume and repeated OK presses. */
+    fun cacheStreams(providerId: String, titleId: String, episodeId: String, sources: List<StreamSource>) {
+        if (sources.isNotEmpty()) {
+            streamCache["$providerId:$titleId:$episodeId"] = CachedStreams(sources, now)
+        }
+    }
+
+    /** Read cached streams without consuming them; safe for Resume/retry paths. */
+    fun peekStreams(providerId: String, titleId: String, episodeId: String): List<StreamSource>? {
+        val k = "$providerId:$titleId:$episodeId"
+        val e = streamCache[k] ?: return null
+        if (now - e.atMs >= TTL_MS || e.sources.isEmpty()) {
+            streamCache.remove(k, e)
+            return null
+        }
+        return e.sources
     }
 
     /** Consume prefetched streams for an episode, or null if not ready. */
