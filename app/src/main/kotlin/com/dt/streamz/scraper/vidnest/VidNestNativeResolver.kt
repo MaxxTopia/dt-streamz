@@ -54,9 +54,9 @@ object VidNestNativeResolver {
         "lamda",
     )
 
-    // Aniwave currently publishes the most stable title-bound anime HLS edge;
-    // Gogo remains the independent fallback for the same audio contract.
-    private val ANIME_PROVIDERS = listOf("aniwave", "gogoanime")
+    // Gogo/MegaVid is currently the fastest title-bound anime HLS edge;
+    // Aniwave remains the independent fallback for the same audio contract.
+    private val ANIME_PROVIDERS = listOf("gogoanime", "aniwave")
 
     /** The relay policy's exact hosts plus its intentionally narrow suffixes. */
     private val EXACT_MEDIA_HOSTS = setOf(
@@ -110,36 +110,55 @@ object VidNestNativeResolver {
         val normalizedAudio = audio.trim().lowercase()
             .takeIf { it == "dub" || it == "sub" }
             ?: return@withContext null
+        val deadline = System.currentTimeMillis() + PROVIDER_BUDGET_MS
         for (provider in ANIME_PROVIDERS) {
             if (nativeResolutionPaused()) break
-            val endpoint = "$API_BASE/anime/$anilistId/$episode/$normalizedAudio?server=$provider"
-            val payload = getJson(endpoint) ?: continue
-            for (candidate in candidates(payload)) {
-                if (!isAllowedSource(candidate.url)) continue
-                if (!isHls(candidate)) continue
-                val relayUrl = relayUrl(candidate.url, candidate.headers)
-                if (!probeHls(relayUrl)) continue
-                val isDub = normalizedAudio == "dub"
-                return@withContext StreamSource(
-                    url = relayUrl,
-                    kind = StreamKind.Hls,
-                    quality = candidate.quality ?: "1080p",
-                    headers = emptyMap(),
-                    subtitles = subtitleTracks(payload, candidate.headers),
-                    captionsDefaultOn = !isDub,
-                    serverLabel = if (isDub) {
-                        "MegaVid · English Dub"
-                    } else {
-                        "MegaVid · Japanese / Subtitles"
-                    },
-                )
+            if (System.currentTimeMillis() >= deadline) break
+            val result = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
+                resolveAnimeProvider(anilistId, episode, normalizedAudio, provider)
             }
+            if (result != null) {
+                Log.i(TAG, "admitted native anime/$anilistId/$episode via $provider")
+                return@withContext result
+            }
+            Log.w(TAG, "native anime provider rejected id=$anilistId episode=$episode provider=$provider")
         }
         null
     }
 
     suspend fun resolveAnimeDub(anilistId: String, episode: Int = 1): StreamSource? =
         resolveAnime(anilistId, episode, "dub")
+
+    private fun resolveAnimeProvider(
+        anilistId: String,
+        episode: Int,
+        audio: String,
+        provider: String,
+    ): StreamSource? {
+        val endpoint = "$API_BASE/anime/$anilistId/$episode/$audio?server=$provider"
+        val payload = getJson(endpoint) ?: return null
+        for (candidate in candidates(payload)) {
+            if (!isAllowedSource(candidate.url)) continue
+            if (!isHls(candidate)) continue
+            val relayUrl = relayUrl(candidate.url, candidate.headers)
+            if (!probeHls(relayUrl)) continue
+            val isDub = audio == "dub"
+            return StreamSource(
+                url = relayUrl,
+                kind = StreamKind.Hls,
+                quality = candidate.quality ?: "1080p",
+                headers = emptyMap(),
+                subtitles = subtitleTracks(payload, candidate.headers),
+                captionsDefaultOn = !isDub,
+                serverLabel = if (isDub) {
+                    "MegaVid · English Dub"
+                } else {
+                    "MegaVid · Japanese / Subtitles"
+                },
+            )
+        }
+        return null
+    }
 
     private suspend fun resolve(
         kind: String,

@@ -3,7 +3,6 @@ package com.dt.streamz.scraper.anilist
 import com.dt.streamz.data.Episode
 import com.dt.streamz.data.MediaKind
 import com.dt.streamz.data.SearchResult
-import com.dt.streamz.data.StreamKind
 import com.dt.streamz.data.StreamSource
 import com.dt.streamz.data.TitleDetails
 import com.dt.streamz.diag.DebugLog
@@ -12,6 +11,8 @@ import com.dt.streamz.scraper.Provider
 import com.dt.streamz.scraper.megaplay.MegaPlayResolver
 import com.dt.streamz.scraper.vidnest.VidNestNativeResolver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -25,16 +26,15 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
 
 /**
- * Anime via AniList (metadata) + a WebView embed player (playback) — the
- * same shape that makes movies/TV work on the box, and it sidesteps the
- * Cloudflare wall that killed the scraping providers (animekai, AllAnime
- * both returned 403 from the box's IP).
+ * Anime via AniList (metadata) + the native first-party HLS relay (playback).
+ * This sidesteps the Cloudflare wall that killed the scraping providers
+ * (animekai and AllAnime both returned 403 from the box's IP) and keeps the
+ * player on the same admitted-media path as movies and TV.
  *
  *   - AniList GraphQL (graphql.anilist.co) is a clean public API, no CF
  *     challenge: search / trending / episode counts / posters.
- *   - Playback hands the AniList id to vidnest.fun's anime embed, rendered
- *     in the existing WebPlayer (vidnest is not CF-gated and exposes a
- *     same-origin <video>, so the new D-pad controls apply).
+ *   - Playback hands the AniList id and audio choice to the first-party
+ *     VidNest/MegaVid resolver, which admits a probed HLS playlist and relay.
  *
  * Title ids are the AniList numeric id (as a string). Episodes are a flat
  * 1..N list. Sub + Dub are offered as two sources so the picker's remembered
@@ -193,39 +193,33 @@ class AniListProvider : Provider {
 
     override suspend fun streams(titleId: String, episode: Episode): List<StreamSource> {
         val ep = episode.id.removePrefix("ep:").toIntOrNull() ?: episode.number
-        // VidNest anime embed (AniList id). Keep language as an explicit,
-        // visible choice and put the English track first in the picker.
-        fun src(label: String, type: String) = StreamSource(
-            url = "https://vidnest.fun/anime/$titleId/$ep/$type",
-            kind = StreamKind.DirectEmbed,
-            captionsDefaultOn = !type.equals("dub", ignoreCase = true),
-            serverLabel = label,
-            headers = mapOf("Referer" to "https://vidnest.fun/"),
-        )
         // Prefer the first-party gogoanime/megavid relay for every anime,
         // including Naruto. The old Naruto-only MegaPlay AJAX response changed
         // shape and no longer exposes `sources.file`, while this route currently
         // returns a probed HLS source that bypasses the stale VidNest 404 shell.
-        // Keep MegaPlay as a narrow backup in case its source contract recovers.
-        val nativeDub = VidNestNativeResolver.resolveAnime(titleId, ep, "dub")
-            ?: if (titleId == NARUTO_FALLBACK_ID) {
-                MegaPlayResolver.resolveNarutoDub(titleId, ep)
-            } else {
-                null
+        // Do not append the old direct embed: when a dub is not published
+        // upstream it only creates a misleading 404 option in the picker.
+        val (nativeDub, nativeSub) = coroutineScope {
+            val dub = async {
+                VidNestNativeResolver.resolveAnime(titleId, ep, "dub")
+                    ?: if (titleId == NARUTO_FALLBACK_ID) {
+                        MegaPlayResolver.resolveNarutoDub(titleId, ep)
+                    } else {
+                        null
+                    }
             }
-        val nativeSub = VidNestNativeResolver.resolveAnime(titleId, ep, "sub")
+            val sub = async {
+                VidNestNativeResolver.resolveAnime(titleId, ep, "sub")
+            }
+            dub.await() to sub.await()
+        }
         DebugLog.i(
             TAG,
             "streams($titleId ep=$ep) -> " +
-                if (nativeDub != null || nativeSub != null) "native Dub/Sub + VidNest fallbacks"
-                else "VidNest English Dub + original audio",
+                if (nativeDub != null || nativeSub != null) "native Dub/Sub"
+                else "no verified native source",
         )
-        return listOfNotNull(
-            nativeDub,
-            nativeSub,
-            src("VidNest - English Dub", "dub"),
-            src("Original Japanese Audio + Subtitles", "sub"),
-        )
+        return listOfNotNull(nativeDub, nativeSub)
     }
 
     // --- helpers ---
