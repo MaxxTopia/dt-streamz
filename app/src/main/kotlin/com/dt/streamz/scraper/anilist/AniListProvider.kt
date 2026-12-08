@@ -50,13 +50,19 @@ class AniListProvider : Provider {
         if (data == null) {
             // AniList down — show hardcoded fallbacks so the Anime tab isn't empty.
             DebugLog.w(TAG, "browse() AniList down — returning fallbacks")
-            return@withContext listOf(NARUTO_FALLBACK_RESULT, STREET_FIGHTER_FALLBACK_RESULT)
+            return@withContext listOf(
+                NARUTO_FALLBACK_RESULT,
+                STREET_FIGHTER_FALLBACK_RESULT,
+                BLACK_CLOVER_S2_RESULT,
+                TOUGEN_ANKI_S2_RESULT,
+            )
         }
         val media = data.path("data", "Page")?.get("media") as? JsonArray ?: return@withContext emptyList()
         val out = media.mapNotNull { (it as? JsonObject)?.toResult() }.toMutableList()
         if (out.none { it.id == STREET_FIGHTER_ID }) {
             out.add(STREET_FIGHTER_FALLBACK_RESULT)
         }
+        ensureCurrentSeasonCatalog(out)
         DebugLog.i(TAG, "browse() -> ${out.size} trending anime")
         out
     }
@@ -74,6 +80,9 @@ class AniListProvider : Provider {
             if (q.contains("street") || q.contains("fighter")) {
                 return@withContext listOf(STREET_FIGHTER_FALLBACK_RESULT)
             }
+            currentSeasonSearchResults(normalizedQuery).takeIf { it.isNotEmpty() }?.let {
+                return@withContext it
+            }
             return@withContext emptyList()
         }
         val media = data.path("data", "Page")?.get("media") as? JsonArray ?: return@withContext emptyList()
@@ -84,6 +93,9 @@ class AniListProvider : Provider {
                 out.add(0, STREET_FIGHTER_FALLBACK_RESULT)
             }
         }
+        currentSeasonSearchResults(normalizedQuery).asReversed().forEach { result ->
+            if (out.none { it.id == result.id }) out.add(0, result)
+        }
         DebugLog.i(TAG, "search($query) -> ${out.size} anime")
         out
     }
@@ -92,6 +104,12 @@ class AniListProvider : Provider {
         val cached = cache[titleId]
         val data = graphql(DETAILS_Q, """{"id":${titleId.toIntOrNull() ?: 0}}""")
         val media = data?.path("data", "Media")
+        if (media == null) {
+            knownSeasonFallback(titleId)?.let {
+                DebugLog.w(TAG, "AniList down — using current-season fallback for $titleId")
+                return@withContext it
+            }
+        }
         if (media == null && cached == null) {
             // Hardcoded fallback for Naruto: Shippuden — Diggy's primary
             // watch target. The playback URLs (VidNest + MegaPlay) don't
@@ -144,9 +162,16 @@ class AniListProvider : Provider {
             ?.replace(Regex("<[^>]+>"), "")?.replace("&quot;", "\"")?.replace("&#039;", "'")
         // Episode count: explicit `episodes`, else (airing - 1) for ongoing,
         // else a sensible default so the grid isn't empty.
-        val epCount = media?.get("episodes").int()
-            ?: media?.path("nextAiringEpisode")?.get("episode").int()?.let { it - 1 }
-            ?: 12
+        val explicitEpisodeCount = media?.get("episodes").int()
+        val nextEpisode = media?.path("nextAiringEpisode")?.get("episode").int()
+        val epCount = when {
+            nextEpisode != null -> minOf(
+                explicitEpisodeCount ?: Int.MAX_VALUE,
+                (nextEpisode - 1).coerceAtLeast(1),
+            )
+            explicitEpisodeCount != null -> explicitEpisodeCount
+            else -> 12
+        }
         val n = epCount.coerceIn(1, 2000)
         val streamingTitles = media?.get("streamingEpisodes") as? JsonArray
         val episodeTitles = fetchTvMazeEpisodeTitles(title) + mapStreamingTitles(streamingTitles, n)
@@ -204,6 +229,48 @@ class AniListProvider : Provider {
     }
 
     // --- helpers ---
+
+    private fun ensureCurrentSeasonCatalog(out: MutableList<SearchResult>) {
+        if (out.none { it.id == BLACK_CLOVER_S2_ID }) out.add(BLACK_CLOVER_S2_RESULT)
+        if (out.none { it.id == TOUGEN_ANKI_S2_ID }) out.add(TOUGEN_ANKI_S2_RESULT)
+    }
+
+    private fun currentSeasonSearchResults(query: String): List<SearchResult> {
+        val q = query.lowercase()
+        val out = mutableListOf<SearchResult>()
+        if (q.contains("black") && q.contains("clover")) out += BLACK_CLOVER_S2_RESULT
+        if (q.contains("tougen") && q.contains("anki")) out += TOUGEN_ANKI_S2_RESULT
+        return out
+    }
+
+    private fun knownSeasonFallback(titleId: String): TitleDetails? {
+        val metadata = when (titleId) {
+            BLACK_CLOVER_S2_ID -> Triple(
+                "Black Clover Season 2",
+                BLACK_CLOVER_S2_POSTER,
+                2026,
+            )
+            TOUGEN_ANKI_S2_ID -> Triple(
+                "TOUGEN ANKI: Nikko Kegon Falls Arc",
+                TOUGEN_ANKI_S2_POSTER,
+                2026,
+            )
+            else -> return null
+        }
+        return TitleDetails(
+            providerId = id,
+            id = titleId,
+            title = metadata.first,
+            poster = metadata.second,
+            backdrop = metadata.second,
+            synopsis = null,
+            year = metadata.third,
+            kind = MediaKind.Anime,
+            episodes = (1..CURRENT_SEASON_FALLBACK_EPISODES).map {
+                Episode(id = "ep:$it", number = it, title = "Episode $it")
+            },
+        )
+    }
 
     private fun JsonObject.toResult(): SearchResult? {
         val aniId = this["id"].int()?.toString() ?: return null
@@ -339,6 +406,25 @@ class AniListProvider : Provider {
             title = "Street Fighter II: The Animated Movie", poster = STREET_FIGHTER_POSTER,
             year = 1994, kind = MediaKind.Anime,
         )
+
+        private const val BLACK_CLOVER_S2_ID = "195604"
+        private const val BLACK_CLOVER_S2_POSTER =
+            "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx195604-tSZcfKbVqSEG.jpg"
+        private val BLACK_CLOVER_S2_RESULT = SearchResult(
+            providerId = "anilist", id = BLACK_CLOVER_S2_ID,
+            title = "Black Clover Season 2", poster = BLACK_CLOVER_S2_POSTER,
+            year = 2026, kind = MediaKind.Anime,
+        )
+
+        private const val TOUGEN_ANKI_S2_ID = "204650"
+        private const val TOUGEN_ANKI_S2_POSTER =
+            "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx204650-cAQOzQ84Lwk8.png"
+        private val TOUGEN_ANKI_S2_RESULT = SearchResult(
+            providerId = "anilist", id = TOUGEN_ANKI_S2_ID,
+            title = "TOUGEN ANKI: Nikko Kegon Falls Arc", poster = TOUGEN_ANKI_S2_POSTER,
+            year = 2026, kind = MediaKind.Anime,
+        )
+        private const val CURRENT_SEASON_FALLBACK_EPISODES = 10
 
         private const val MEDIA_FIELDS =
             "id title{romaji english} episodes coverImage{large} seasonYear format"

@@ -2,8 +2,10 @@ package com.dt.streamz.scraper.vidnest
 
 import android.net.Uri
 import android.util.Log
+import androidx.media3.common.MimeTypes
 import com.dt.streamz.data.StreamKind
 import com.dt.streamz.data.StreamSource
+import com.dt.streamz.data.SubtitleTrack
 import com.dt.streamz.scraper.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -123,6 +125,7 @@ object VidNestNativeResolver {
                     kind = StreamKind.Hls,
                     quality = candidate.quality ?: "1080p",
                     headers = emptyMap(),
+                    subtitles = subtitleTracks(payload, candidate.headers),
                     captionsDefaultOn = !isDub,
                     serverLabel = if (isDub) {
                         "MegaVid · English Dub"
@@ -209,6 +212,11 @@ object VidNestNativeResolver {
         val language: String,
         val quality: String?,
         val type: String,
+    )
+
+    private data class SubtitleCandidate(
+        val url: String,
+        val label: String,
     )
 
     private fun candidates(root: JsonObject): List<Candidate> {
@@ -312,6 +320,92 @@ object VidNestNativeResolver {
             .appendQueryParameter("headers", headers.toJson())
             .build()
             .toString()
+
+    /**
+     * The resolver API returns subtitle tracks beside the HLS source. Keep one
+     * useful caption track on the native route, preferring English, and send
+     * it through the first-party relay just like the video. MegaCloud serves
+     * video through /proxy but subtitle bytes through /ts-proxy; leaving a
+     * track on /proxy returns a nested URL string instead of WEBVTT.
+     */
+    private fun subtitleTracks(
+        root: JsonObject,
+        headers: Map<String, String>,
+    ): List<SubtitleTrack> {
+        val tracks = (root["tracks"] as? JsonArray)
+            .orEmpty()
+            .mapNotNull { element ->
+                val obj = element as? JsonObject ?: return@mapNotNull null
+                val kind = obj["kind"].textOrNull().orEmpty()
+                if (kind.isNotBlank()
+                    && !kind.contains("caption", ignoreCase = true)
+                    && !kind.contains("subtitle", ignoreCase = true)
+                ) {
+                    return@mapNotNull null
+                }
+                val rawUrl = obj["file"].textOrNull()
+                    ?: obj["url"].textOrNull()
+                    ?: obj["src"].textOrNull()
+                    ?: return@mapNotNull null
+                val url = normalizeSubtitleSource(rawUrl)
+                if (!isAllowedSubtitleSource(url)) return@mapNotNull null
+                SubtitleCandidate(
+                    url = url,
+                    label = obj["label"].textOrNull()?.trim().orEmpty()
+                        .ifBlank { "Subtitle" },
+                )
+            }
+            .distinctBy { it.url to it.label }
+
+        val selected = tracks.firstOrNull { it.label.equals("English", ignoreCase = true) }
+            ?: tracks.firstOrNull { it.label.contains("English", ignoreCase = true) }
+            ?: tracks.firstOrNull()
+            ?: return emptyList()
+        val english = selected.label.contains("English", ignoreCase = true)
+        return listOf(
+            SubtitleTrack(
+                url = relayUrl(selected.url, headers),
+                language = if (english) "en" else "und",
+                label = selected.label,
+                mimeOverride = MimeTypes.TEXT_VTT,
+            ),
+        )
+    }
+
+    private fun normalizeSubtitleSource(url: String): String = runCatching {
+        val parsed = Uri.parse(url)
+        if (parsed.host.equals("megacloud.animanga.fun", ignoreCase = true)
+            && parsed.path.equals("/proxy", ignoreCase = true)
+        ) {
+            parsed.buildUpon().path("/ts-proxy").build().toString()
+        } else {
+            url
+        }
+    }.getOrDefault(url)
+
+    private fun isAllowedSubtitleSource(url: String): Boolean {
+        val source = runCatching { URI(url) }.getOrNull() ?: return false
+        if (source.scheme != "https") return false
+        val host = source.host?.lowercase() ?: return false
+        val path = source.path?.lowercase().orEmpty()
+        val hostAllowed = host in EXACT_MEDIA_HOSTS
+            || host.endsWith(".site")
+            || host.endsWith(".individualbranding.cyou")
+            || host.endsWith(".tiktokcdn.com")
+            || host.endsWith(".qixno442run.com")
+            || host.endsWith(".rasta428jem.com")
+            || host.endsWith(".dragonbyte.cc")
+            || host.endsWith(".workers.dev")
+        if (!hostAllowed) return false
+        return host == "megacloud.animanga.fun"
+            || host == "upcloud.animanga.fun"
+            || path.startsWith("/sub/")
+            || path.startsWith("/subtitles/")
+            || path.endsWith(".vtt")
+            || path.endsWith(".srt")
+            || path.endsWith(".ass")
+            || path.endsWith("/asset.txt")
+    }
 
     private fun probeHls(relayUrl: String): Boolean {
         var playlistUrl = relayUrl
