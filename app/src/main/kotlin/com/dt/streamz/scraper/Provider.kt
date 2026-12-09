@@ -18,6 +18,10 @@ interface Provider {
 
     suspend fun streams(titleId: String, episode: Episode): List<StreamSource>
 
+    /** Re-resolve playback without trusting a short-lived provider route cache. */
+    suspend fun streamsFresh(titleId: String, episode: Episode): List<StreamSource> =
+        streams(titleId, episode)
+
     /** Optional: latest / featured items for the Home browse rows. Default is empty. */
     suspend fun browse(): List<SearchResult> = emptyList()
 

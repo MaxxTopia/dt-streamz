@@ -97,6 +97,7 @@ object VidNestNativeResolver {
     /** A source plus a short, user-safe explanation when admission failed. */
     data class AnimeResolution(
         val source: StreamSource? = null,
+        val fallbackSources: List<StreamSource> = emptyList(),
         val failureReason: String? = null,
     )
 
@@ -110,12 +111,14 @@ object VidNestNativeResolver {
         anilistId: String,
         episode: Int = 1,
         audio: String,
-    ): StreamSource? = resolveAnimeWithReason(anilistId, episode, audio).source
+        forceRefresh: Boolean = false,
+    ): StreamSource? = resolveAnimeWithReason(anilistId, episode, audio, forceRefresh).source
 
     suspend fun resolveAnimeWithReason(
         anilistId: String,
         episode: Int = 1,
         audio: String,
+        forceRefresh: Boolean = false,
     ): AnimeResolution = withContext(Dispatchers.IO) {
         if (nativeResolutionPaused()) {
             return@withContext AnimeResolution(
@@ -143,7 +146,7 @@ object VidNestNativeResolver {
                 break
             }
             val result = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
-                resolveAnimeProvider(anilistId, episode, normalizedAudio, provider)
+                resolveAnimeProvider(anilistId, episode, normalizedAudio, provider, forceRefresh)
             } ?: AnimeResolution(failureReason = "the provider timed out after 8 seconds")
             if (result.source != null) {
                 Log.i(TAG, "admitted native anime/$anilistId/$episode via $provider")
@@ -167,8 +170,16 @@ object VidNestNativeResolver {
         episode: Int,
         audio: String,
         provider: String,
+        forceRefresh: Boolean,
     ): AnimeResolution {
-        val endpoint = "$API_BASE/anime/$anilistId/$episode/$audio?server=$provider"
+        val endpoint = Uri.parse("$API_BASE/anime/$anilistId/$episode/$audio")
+            .buildUpon()
+            .appendQueryParameter("server", provider)
+            .apply {
+                if (forceRefresh) appendQueryParameter("refresh", "1")
+            }
+            .build()
+            .toString()
         val response = getJsonWithReason(endpoint)
         val payload = response.payload ?: return AnimeResolution(
             failureReason = response.reason ?: "provider returned no playback data",
@@ -180,6 +191,7 @@ object VidNestNativeResolver {
             )
         }
         var probeFailed = false
+        val admittedSources = mutableListOf<StreamSource>()
         for (candidate in candidateList) {
             if (!isAllowedSource(candidate.url)) continue
             if (!isHls(candidate)) continue
@@ -189,20 +201,42 @@ object VidNestNativeResolver {
                 continue
             }
             val isDub = audio == "dub"
+            val intro = introChapter(payload)
+            Log.i(
+                TAG,
+                "native route ${audio} len=${relayUrl.length} hash=${relayUrl.hashCode()} host=${Uri.parse(relayUrl).host}",
+            )
+            val baseLabel = if (isDub) {
+                "MegaVid · English Dub"
+            } else {
+                "MegaVid · Japanese / Subtitles"
+            }
+            val edgeNumber = admittedSources.size + 1
+            admittedSources += StreamSource(
+                url = relayUrl,
+                kind = StreamKind.Hls,
+                quality = candidate.quality ?: "1080p",
+                headers = emptyMap(),
+                subtitles = subtitleTracks(payload, candidate.headers),
+                captionsDefaultOn = !isDub,
+                serverLabel = if (edgeNumber == 1) {
+                    baseLabel
+                } else {
+                    "$baseLabel · Backup edge $edgeNumber"
+                },
+                preferredAudioLanguage = if (isDub) "en" else "ja",
+                introStartMs = intro?.first,
+                introEndMs = intro?.second,
+            )
+            // Keep the list bounded. The backend already performs a playlist
+            // and segment probe, so these are safe same-language candidates
+            // for instant recovery when a signed edge later returns 404/429.
+            if (admittedSources.size >= 3) break
+        }
+        if (admittedSources.isNotEmpty()) {
             return AnimeResolution(
-                source = StreamSource(
-                    url = relayUrl,
-                    kind = StreamKind.Hls,
-                    quality = candidate.quality ?: "1080p",
-                    headers = emptyMap(),
-                    subtitles = subtitleTracks(payload, candidate.headers),
-                    captionsDefaultOn = !isDub,
-                    serverLabel = if (isDub) {
-                        "MegaVid · English Dub"
-                    } else {
-                        "MegaVid · Japanese / Subtitles"
-                    },
-                ),
+                source = admittedSources.first(),
+                fallbackSources = admittedSources.drop(1),
             )
         }
         return AnimeResolution(
@@ -473,6 +507,27 @@ object VidNestNativeResolver {
             ),
         )
     }
+
+    /** Return the first verified opening/intro chapter, converted to millis. */
+    private fun introChapter(root: JsonObject): Pair<Long, Long>? {
+        val chapters = root["chapters"] as? JsonArray ?: return null
+        return chapters.firstNotNullOfOrNull { element ->
+            val obj = element as? JsonObject ?: return@firstNotNullOfOrNull null
+            val title = obj["title"].textOrNull()?.trim().orEmpty()
+            if (title.isBlank() || !Regex("intro|opening|recap", RegexOption.IGNORE_CASE).containsMatchIn(title)) {
+                return@firstNotNullOfOrNull null
+            }
+            val start = obj["start"].secondsToMs() ?: return@firstNotNullOfOrNull null
+            val end = obj["end"].secondsToMs() ?: return@firstNotNullOfOrNull null
+            if (end <= start) return@firstNotNullOfOrNull null
+            start to end
+        }
+    }
+
+    private fun JsonElement?.secondsToMs(): Long? = textOrNull()
+        ?.toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it >= 0.0 }
+        ?.let { (it * 1_000.0).toLong() }
 
     private fun normalizeSubtitleSource(url: String): String = runCatching {
         val parsed = Uri.parse(url)

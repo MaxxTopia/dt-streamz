@@ -78,7 +78,11 @@ import com.dt.streamz.ui.webplayer.WebPlayerScreen
 import com.dt.streamz.ui.youtube.YouTubeTabScreen
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val MAX_ANIME_PLAYBACK_RECOVERY_ATTEMPTS = 2
+private const val ANIME_PLAYBACK_RECOVERY_BACKOFF_MS = 1_200L
 
 private enum class Section(val label: String) {
     Home("Home"),
@@ -138,6 +142,11 @@ fun DtApp() {
     // repeat an OK press while a provider is resolving; one pending route is
     // enough and prevents duplicate players/source pickers.
     var openingPlaybackKey by remember { mutableStateOf<String?>(null) }
+    // Two bounded refreshes per failed anime route. The first prefers an
+    // already-probed same-language sibling; later attempts request a fresh
+    // signed URL. The URL history prevents a provider from returning the same
+    // dead edge until the player is stuck again.
+    var playbackRecoveryKey by remember { mutableStateOf<String?>(null) }
 
     fun beginPlayback(key: String, work: suspend () -> Unit) {
         if (openingPlaybackKey != null) return
@@ -288,6 +297,127 @@ fun DtApp() {
 
     fun advanceEpisode(r: Route.Player, delta: Int, manual: Boolean) =
         advanceFrom(r.providerId, r.titleId, r.episodeId, r.title, delta, manual)
+
+    fun refreshAnimePlayback(r: Route.Player, resumePositionMs: Long) {
+        if (
+            r.providerId != CANONICAL_ANILIST_PROVIDER_ID ||
+                r.automaticRecoveryAttempt >= MAX_ANIME_PLAYBACK_RECOVERY_ATTEMPTS
+        ) return
+        val titleId = r.titleId ?: return
+        val episodeId = r.episodeId ?: return
+        val failedSource = r.sourceChoices.firstOrNull { it.url == r.url }
+        val audioKey = failedSource?.serverLabel ?: r.preferredAudioLanguage ?: "anime"
+        val recoveryKey = "${r.providerId}:$titleId:$episodeId:$audioKey"
+        if (playbackRecoveryKey == recoveryKey) return
+
+        playbackRecoveryKey = recoveryKey
+        val nextAttempt = r.automaticRecoveryAttempt + 1
+        val attemptedUrls = (r.recoveryAttemptedUrls + r.url).distinct()
+        val resume = resumePositionMs.coerceAtLeast(0L)
+        val modeLabel = if (r.preferredAudioLanguage == "en") "English" else "Japanese"
+        Toast.makeText(
+            ctx,
+            if (nextAttempt == 1) {
+                "Switching to another verified $modeLabel route…"
+            } else {
+                "Refreshing the verified $modeLabel source…"
+            },
+            Toast.LENGTH_SHORT,
+        ).show()
+        scope.launch {
+            try {
+                // Give a rate-limited edge a short recovery window before the
+                // next request. This remains bounded and keeps the normal
+                // failure path responsive on a TV remote.
+                delay(ANIME_PLAYBACK_RECOVERY_BACKOFF_MS * nextAttempt)
+
+                Binge.invalidateStreams(CANONICAL_ANILIST_PROVIDER_ID, titleId, episodeId)
+                val number = episodeId.removePrefix("ep:").toIntOrNull() ?: 1
+                val episode = com.dt.streamz.data.Episode(
+                    id = episodeId,
+                    number = number,
+                    title = "Episode $number",
+                )
+                // A second native edge that was already admitted belongs ahead
+                // of a provider refresh: it makes recovery instant and avoids
+                // asking a rate-limited resolver for work we already possess.
+                val localCandidate = (r.fallbacks + r.sourceChoices)
+                    .firstOrNull { source ->
+                        source.url !in attemptedUrls && sameAudioVariant(
+                            failedSource?.serverLabel,
+                            r.url,
+                            source.serverLabel,
+                            source.url,
+                        )
+                    }
+                val refreshedSources = if (localCandidate == null) {
+                    runCatching {
+                        registry.get(CANONICAL_ANILIST_PROVIDER_ID).streamsFresh(titleId, episode)
+                    }.getOrElse { error ->
+                        Log.w(TAG, "anime source refresh failed: ${error.javaClass.simpleName}")
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+                val refreshed = localCandidate ?: refreshedSources.firstOrNull { source ->
+                    source.url !in attemptedUrls && sameAudioVariant(
+                        failedSource?.serverLabel,
+                        r.url,
+                        source.serverLabel,
+                        source.url,
+                    )
+                }
+                if (refreshed == null) {
+                    val reason = if (refreshedSources.isEmpty()) {
+                        "$modeLabel playback could not get a different verified route. " +
+                            "The provider may be rate-limited or temporarily unavailable."
+                    } else {
+                        "$modeLabel playback returned only a route that already failed. " +
+                            "Choose Change source or retry in a moment."
+                    }
+                    Log.w(TAG, "anime recovery exhausted candidate URLs for $titleId:$episodeId")
+                    Toast.makeText(
+                        ctx,
+                        reason,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    replaceTop(
+                        r.copy(
+                            startPositionMs = resume,
+                            automaticRecoveryAttempt = nextAttempt,
+                            recoveryAttemptedUrls = attemptedUrls,
+                            playbackFailureReason = reason,
+                        ),
+                    )
+                    return@launch
+                }
+                val sources = if (localCandidate != null) {
+                    r.sourceChoices
+                } else {
+                    refreshedSources
+                }
+                if (sources.isNotEmpty()) {
+                    Binge.cacheStreams(CANONICAL_ANILIST_PROVIDER_ID, titleId, episodeId, sources)
+                }
+                replaceTop(
+                    playRouteFor(
+                        refreshed,
+                        r.title,
+                        sources.ifEmpty { listOf(refreshed) },
+                        r.providerId,
+                        titleId,
+                        episodeId,
+                        resume,
+                        automaticRecoveryAttempt = nextAttempt,
+                        recoveryAttemptedUrls = attemptedUrls,
+                    ),
+                )
+            } finally {
+                if (playbackRecoveryKey == recoveryKey) playbackRecoveryKey = null
+            }
+        }
+    }
 
     // YouTube autoplay-next: when a video ends, play its top related video —
     // the continuity the embed used to provide, now driven from the native
@@ -694,6 +824,9 @@ fun DtApp() {
                     audioDashManifest = r.audioDashManifest,
                     subtitles = r.subtitles,
                     audioTracks = r.audioTracks,
+                    preferredAudioLanguage = r.preferredAudioLanguage,
+                    introStartMs = r.introStartMs,
+                    introEndMs = r.introEndMs,
                     // Captions stay OFF by default for YouTube (English audio,
                     // never auto-on) but remember the user's last CC choice;
                     // anime/movies use the per-source default; English Dub
@@ -792,6 +925,13 @@ fun DtApp() {
                                 ))
                             }
                         }
+                    } else if (
+                        r.providerId == CANONICAL_ANILIST_PROVIDER_ID &&
+                            r.titleId != null &&
+                            r.episodeId != null &&
+                            r.automaticRecoveryAttempt < MAX_ANIME_PLAYBACK_RECOVERY_ATTEMPTS
+                    ) {
+                        { resumePositionMs -> refreshAnimePlayback(r, resumePositionMs) }
                     } else if (r.fallbacks.isNotEmpty()) {
                         { resumePositionMs ->
                             val resume = resumePositionMs.coerceAtLeast(0L)
@@ -834,6 +974,7 @@ fun DtApp() {
                         }
                     } else null,
                     startupFallbackDelayMs = r.startupFallbackDelayMs,
+                    playbackFailureReason = r.playbackFailureReason,
                     onExit = {
                         Log.i(TAG, "PlayerScreen.onExit() called -> back()")
                         back()
@@ -1277,6 +1418,8 @@ private fun playRouteFor(
     titleId: String? = null,
     episodeId: String? = null,
     startPositionMs: Long = 0,
+    automaticRecoveryAttempt: Int = 0,
+    recoveryAttemptedUrls: List<String> = emptyList(),
 ): Route = when (source.kind) {
     StreamKind.Hls,
     StreamKind.Mp4,
@@ -1316,6 +1459,11 @@ private fun playRouteFor(
         audioTracks = source.audioTracks,
         captionsDefaultOn = source.captionsDefaultOn,
         isLive = source.isLive,
+        preferredAudioLanguage = source.preferredAudioLanguage,
+        introStartMs = source.introStartMs,
+        introEndMs = source.introEndMs,
+        automaticRecoveryAttempt = automaticRecoveryAttempt,
+        recoveryAttemptedUrls = recoveryAttemptedUrls,
     )
     StreamKind.DirectEmbed -> {
         // Auto-fallback list = every other DirectEmbed source we know about,

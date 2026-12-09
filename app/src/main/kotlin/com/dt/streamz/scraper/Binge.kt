@@ -70,6 +70,11 @@ object Binge {
         }
     }
 
+    /** Drop a route before a bounded provider refresh after a runtime failure. */
+    fun invalidateStreams(providerId: String, titleId: String, episodeId: String) {
+        streamCache.remove("$providerId:$titleId:$episodeId")
+    }
+
     /** Read cached streams without consuming them; safe for Resume/retry paths. */
     fun peekStreams(providerId: String, titleId: String, episodeId: String): List<StreamSource>? {
         val k = "$providerId:$titleId:$episodeId"

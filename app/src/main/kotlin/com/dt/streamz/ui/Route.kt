@@ -73,6 +73,21 @@ sealed interface Route {
         // a live-tuned buffer + live target offset so it starts behind the edge
         // instead of stalling at it.
         val isLive: Boolean = false,
+        // Explicit HLS audio rendition requested by the source route. Anime
+        // English-Dub masters can still mark Japanese as DEFAULT.
+        val preferredAudioLanguage: String? = null,
+        // Verified provider chapter range for native intro auto-skip.
+        val introStartMs: Long? = null,
+        val introEndMs: Long? = null,
+        // Prevent a dead/rate-limited route from triggering an infinite retry loop.
+        val automaticRecoveryAttempt: Int = 0,
+        // Signed HLS URLs already tried for this playback session. Recovery
+        // must not silently hand Media3 the same dead edge again.
+        val recoveryAttemptedUrls: List<String> = emptyList(),
+        // When a bounded refresh cannot find a different verified route, keep
+        // the exact reason on the route so the focusable player error overlay
+        // can explain it instead of leaving a black player surface.
+        val playbackFailureReason: String? = null,
     ) : Route
     data class WebPlayer(
         val embedUrl: String,

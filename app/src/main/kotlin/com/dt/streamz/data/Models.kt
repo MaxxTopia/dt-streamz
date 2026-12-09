@@ -141,6 +141,11 @@ data class StreamSource(
      * a buffer it can't fill (the "buffers forever until you seek" bug).
      */
     val isLive: Boolean = false,
+    /** Explicit HLS audio rendition to select when a source exposes multiple languages. */
+    val preferredAudioLanguage: String? = null,
+    /** Provider chapter boundary used by the native player for automatic intro skipping. */
+    val introStartMs: Long? = null,
+    val introEndMs: Long? = null,
 )
 
 enum class StreamKind { Hls, Mp4, Dash, DirectEmbed }

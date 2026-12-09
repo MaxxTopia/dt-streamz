@@ -128,6 +128,22 @@ fun SourcePickerScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
             )
+            if (dubSources.isEmpty() || subSources.isEmpty()) {
+                val availability = when {
+                    dubSources.isEmpty() && subSources.isNotEmpty() ->
+                        "No verified English dub route is available for this episode. Japanese + Sub is available."
+                    subSources.isEmpty() && dubSources.isNotEmpty() ->
+                        "No verified Japanese + Subtitle route is available for this episode. English Dub is available."
+                    else -> null
+                }
+                if (availability != null) {
+                    Text(
+                        text = availability,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
+                    )
+                }
+            }
         }
         Text(
             text = title,
@@ -216,10 +232,22 @@ private fun SourceRow(
                 val label = buildString {
                     append(position)
                     append(". ")
-                    append(source.serverLabel ?: "Server")
-                    if (!source.quality.isNullOrBlank()) {
+                    val serverLabel = source.serverLabel?.trim().orEmpty().ifBlank { "Server" }
+                    append(serverLabel)
+                    val quality = source.quality?.trim().orEmpty()
+                    // Some native resolvers use the provider label as their
+                    // quality field too (for example, "MegaVid · English
+                    // Dub"). Showing it twice makes the route look broken
+                    // and makes the TV source list needlessly noisy. Keep a
+                    // distinct resolution/quality only when it adds useful
+                    // information beyond the provider label and stream kind.
+                    if (quality.isNotBlank()
+                        && !quality.equals(serverLabel, ignoreCase = true)
+                        && !quality.equals("native hls", ignoreCase = true)
+                        && !quality.equals("hls", ignoreCase = true)
+                    ) {
                         append(" · ")
-                        append(source.quality)
+                        append(quality)
                     }
                     append(" · ")
                     append(

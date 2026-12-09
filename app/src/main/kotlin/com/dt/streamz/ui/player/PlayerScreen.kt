@@ -5,13 +5,16 @@ package com.dt.streamz.ui.player
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import com.dt.streamz.MainActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,9 +54,12 @@ import androidx.media3.common.Timeline
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -61,6 +67,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.ui.PlayerView
 import com.dt.streamz.DtApplication
 import com.dt.streamz.data.AudioOption
@@ -83,6 +91,31 @@ private const val STALL_POLL_INTERVAL_MS = 2_000L
 private const val VOD_STALL_TIMEOUT_MS = 12_000L
 private const val LIVE_STALL_TIMEOUT_MS = 10_000L
 private const val MAX_STALL_RECOVERY_ATTEMPTS = 2
+private const val INTRO_SKIP_POLL_INTERVAL_MS = 500L
+
+/**
+ * Media3 1.5 moved subtitle parsing into extraction by default. External
+ * anime WebVTT tracks still use SingleSampleMediaSource, so keep the legacy
+ * renderer enabled for that path until every subtitle source is migrated to
+ * the new cue representation. Without this, the text renderer aborts the
+ * whole merged Japanese playback source with FAILED_RUNTIME_CHECK.
+ */
+private class LegacySubtitleRenderersFactory(context: Context) :
+    DefaultRenderersFactory(context) {
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>,
+    ) {
+        val firstNewRenderer = out.size
+        super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
+        for (index in firstNewRenderer until out.size) {
+            (out[index] as? TextRenderer)?.experimentalSetLegacyDecodingEnabled(true)
+        }
+    }
+}
 
 @Composable
 fun PlayerScreen(
@@ -112,6 +145,13 @@ fun PlayerScreen(
     // pass true (keeps existing default-on); YouTube passes false (English
     // audio — captions are opt-in, never auto-on).
     captionsDefaultOn: Boolean = true,
+    // Explicit HLS audio rendition requested by the source route. Anime
+    // English-Dub masters can still mark Japanese as DEFAULT, so the route
+    // must select English instead of trusting the manifest default.
+    preferredAudioLanguage: String? = null,
+    // Verified provider chapter range for native intro auto-skip.
+    introStartMs: Long? = null,
+    introEndMs: Long? = null,
     // When true, the user's CC on/off choice is read at start and persisted on
     // change (YouTube only) so it sticks across videos.
     rememberCaptions: Boolean = false,
@@ -125,6 +165,10 @@ fun PlayerScreen(
     // current position is supplied so a mid-video recovery can resume there.
     // Null keeps the default error overlay behavior.
     onPlaybackError: ((Long) -> Unit)? = null,
+    // Route-level recovery can fail before a new ExoPlayer instance exists.
+    // Surface that exact, user-safe reason through the same controller-focus
+    // overlay used for native Media3 errors.
+    playbackFailureReason: String? = null,
     // Optional manual source picker when every automatic retry has failed.
     onChangeSource: (() -> Unit)? = null,
     // Some native providers can remain in BUFFERING on a particular TV box
@@ -145,8 +189,14 @@ fun PlayerScreen(
     var optionsOpen by remember { mutableStateOf(false) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     var retryNonce by remember(url) { mutableStateOf(0) }
-    var playbackError by remember(url) { mutableStateOf<String?>(null) }
+    var playbackError by remember(url) { mutableStateOf(playbackFailureReason) }
     var recoveryNotice by remember(url) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(playbackFailureReason) {
+        if (!playbackFailureReason.isNullOrBlank()) {
+            playbackError = playbackFailureReason
+        }
+    }
 
     // Keep the latest callbacks without restarting the player/effects.
     val onProgressCb by rememberUpdatedState(onProgress)
@@ -213,6 +263,7 @@ fun PlayerScreen(
             )
             .build()
         val exoPlayer = ExoPlayer.Builder(context)
+            .setRenderersFactory(LegacySubtitleRenderersFactory(context))
             .setLoadControl(loadControl)
             // ±10s jumps for the controller's rewind/fast-forward buttons
             // (and D-pad seek) instead of Media3's 5s/15s defaults.
@@ -220,6 +271,11 @@ fun PlayerScreen(
             .setSeekForwardIncrementMs(10_000)
             .build()
         exoPlayer.apply {
+                preferredAudioLanguage?.let { language ->
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
+                        .setPreferredAudioLanguage(language)
+                        .build()
+                }
                 setMediaSource(
                     buildMediaSource(
                         url, streamKind, subtitles, headers, effectiveAudioUrl, initialCaptionsOn, live,
@@ -253,6 +309,12 @@ fun PlayerScreen(
                     override fun onPlayerError(error: PlaybackException) {
                         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val duration = exoPlayer.duration
+                        findHttpResponseFailure(error)?.let { failure ->
+                            Log.e(
+                                "DtPlayer",
+                                "Playback HTTP ${failure.responseCode} at ${failure.dataSpec.uri.host}${failure.dataSpec.uri.path}",
+                            )
+                        }
                         if (position > 0L) {
                             onProgressCb(position, if (duration > 0L) duration else 0L)
                         }
@@ -278,6 +340,30 @@ fun PlayerScreen(
                 prepare()
                 playWhenReady = true
             }
+    }
+
+    // WebView playback can click a provider's own "Skip Intro" control, but
+    // native HLS has no DOM to drive. Use only verified provider chapter data;
+    // never guess a title-wide timestamp. This runs on every rebuilt player so
+    // Retry and same-position recovery retain the behavior.
+    LaunchedEffect(player, introStartMs, introEndMs) {
+        val startMs = introStartMs ?: return@LaunchedEffect
+        val endMs = introEndMs ?: return@LaunchedEffect
+        if (endMs <= startMs) return@LaunchedEffect
+        var skipped = false
+        while (isActive) {
+            delay(INTRO_SKIP_POLL_INTERVAL_MS)
+            val position = player.currentPosition.coerceAtLeast(0L)
+            if (position >= endMs) {
+                skipped = true
+            } else if (!skipped && player.isPlaying && position >= startMs) {
+                val duration = player.duration
+                val target = if (duration > 0L) endMs.coerceAtMost(duration) else endMs
+                player.seekTo(target)
+                skipped = true
+                recoveryNotice = "Intro skipped"
+            }
+        }
     }
 
     // Media3 does not always surface a terminal error when a TV box cannot
@@ -662,7 +748,17 @@ fun PlayerScreen(
         }
         playbackError?.let { reason ->
             val errorFocus = remember { FocusRequester() }
-            LaunchedEffect(reason) { runCatching { errorFocus.requestFocus() } }
+            LaunchedEffect(reason) {
+                // PlayerView is a native focus owner and can keep swallowing
+                // D-pad events after the error overlay is drawn. Release it,
+                // then request focus after Compose has committed the chips.
+                playerViewRef?.clearFocus()
+                playerViewRef?.hideController()
+                delay(50)
+                runCatching { errorFocus.requestFocus() }
+                delay(150)
+                runCatching { errorFocus.requestFocus() }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -714,6 +810,15 @@ fun PlayerScreen(
     }
 }
 
+private fun findHttpResponseFailure(error: PlaybackException): HttpDataSource.InvalidResponseCodeException? {
+    var cause: Throwable? = error
+    while (cause != null) {
+        if (cause is HttpDataSource.InvalidResponseCodeException) return cause
+        cause = cause.cause
+    }
+    return null
+}
+
 /** Walk the ContextWrapper chain to the hosting MainActivity (or null). */
 private fun Context.findActivity(): MainActivity? {
     var c: Context? = this
@@ -734,7 +839,9 @@ private fun PlayerChip(label: String, modifier: Modifier = Modifier, onClick: ()
     var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
-        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        modifier = modifier
+            .focusable()
+            .onFocusChanged { focused = it.isFocused },
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color.Black.copy(alpha = 0.55f),
             focusedContainerColor = Color.White.copy(alpha = 0.92f),
@@ -863,6 +970,10 @@ private fun buildMediaSource(
             // Chunkless preparation lets a live HLS start without fetching every
             // segment first — faster, more reliable start on a laggy stream.
             HlsMediaSource.Factory(factory)
+                // Keep HLS text tracks on the legacy parser to match the
+                // external SingleSampleMediaSource path below. The custom
+                // text renderer above is enabled for both paths.
+                .experimentalParseSubtitlesDuringExtraction(false)
                 .setAllowChunklessPreparation(true)
                 .createMediaSource(item)
         else -> builderFn(factory, item)
@@ -886,7 +997,17 @@ private fun buildMediaSource(
     }
     val extras = listOfNotNull(audioSource) + subSources
     if (extras.isEmpty()) return primary
-    return MergingMediaSource(primary, *extras.toTypedArray())
+    // A HLS VOD and a SingleSample subtitle source can publish slightly
+    // different timeline offsets. The default merge performs a strict runtime
+    // check and Media3 surfaces that as ERROR_CODE_FAILED_RUNTIME_CHECK before
+    // the video ever starts. Align and clip the merged timelines when external
+    // subtitles are present; this keeps the track selectable without deadening
+    // the native route. Audio-only YouTube merges retain the old behavior.
+    return if (subSources.isNotEmpty()) {
+        MergingMediaSource(true, true, primary, *extras.toTypedArray())
+    } else {
+        MergingMediaSource(primary, *extras.toTypedArray())
+    }
 }
 
 private fun subtitleMime(url: String): String = when {
@@ -898,7 +1019,9 @@ private fun subtitleMime(url: String): String = when {
 }
 
 private fun hlsSource(factory: DataSource.Factory, item: MediaItem): MediaSource =
-    HlsMediaSource.Factory(factory).createMediaSource(item)
+    HlsMediaSource.Factory(factory)
+        .experimentalParseSubtitlesDuringExtraction(false)
+        .createMediaSource(item)
 
 private fun progressiveSource(factory: DataSource.Factory, item: MediaItem): MediaSource =
     ProgressiveMediaSource.Factory(factory).createMediaSource(item)

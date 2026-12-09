@@ -941,3 +941,86 @@ Release `v0.4.112` implements these mitigations. Build, unit-test, lint,
 debug/release assembly, and diff checks pass; GitHub Actions run `40454927838`
 uploaded the signed APK. Emulator/device playback and physical remote behavior
 remain unverified until the VSeeBox is tested.
+
+## 2026-12-09 APKBox playback resilience checkpoint (v0.4.118 candidate)
+
+The recent playback regression was not one Android-only defect. The anime
+resolver was effectively trusting one short-lived signed HLS route, while the
+upstream edge could expire, rate-limit, return 404/429/5xx, or fail its first
+segment. Separately, a subtitle/runtime-check failure could leave the Media3
+error surface owning focus, and the global catalog could put a blocked generic
+TV duplicate ahead of the canonical AniList title. A source that worked a month
+ago therefore did not prove that the same route still worked today.
+
+### Completed safeguards
+
+- The native anime resolver admits a route only after a manifest and segment
+  probe, keeps up to three verified same-language candidates, and labels backup
+  edges explicitly. It never substitutes English for Japanese or vice versa.
+- Android playback now performs bounded recovery with backoff, avoids retrying
+  the same failed URL, refreshes stale routes, and reports the actual failure
+  reason when no candidate survives. Retry, Change source, and Back remain
+  focusable for D-pad and controller input.
+- HLS subtitle compatibility is enabled for the legacy text formats used by
+  the admitted routes, intro chapter metadata is honored for automatic skip,
+  and the source picker explains when a requested language is not published.
+- Global Search prefers the canonical AniList Tougen Anki Season 2 result when
+  the duplicate generic-TV result is also returned. If AniList is unavailable,
+  the fallback result is retained instead of silently dropping the title.
+
+### Risk register
+
+| Failure | Blast radius | Detection signal | Fix class | Plan B |
+|---|---|---|---|---|
+| Signed HLS edge expires or is rate-limited | MANY anime viewers | manifest/segment probe or player reports HTTP 4xx/5xx | HOT | Use another admitted same-language edge, then bounded refresh and a clear source error |
+| Resolver/provider contract changes | EVERYONE using that provider | canary returns missing fields, invalid host, or no playable segment | REBUILD | Circuit-break the provider and ship the adapter repair; do not pretend a stale URL is playable |
+| Upstream has not published an English dub | ONE title/episode | dub candidate list is empty while sub is admitted | HOT/UI | Say that the dub is not available and keep Japanese + subtitles selectable |
+| Subtitle decoder or player runtime rejects a valid route | MANY devices on one decoder/runtime | native player emits a runtime-check or subtitle parse failure | HOT/RESTART | Retry with the compatible renderer and another admitted HLS edge; preserve recovery controls |
+| D-pad focus is lost on the error surface | ONE TV/controller session | no focused action or DPAD ENTER does nothing | HOT/input | Explicitly move focus to the error action row and keep Change source available |
+| VSeeBox DNS, firmware, remote, or decoder differs from emulator | ONE physical box | emulator passes but the box cannot resolve, focus, or sustain playback | REBUILD/device | Run the physical smoke checklist and capture the box log before changing provider order |
+
+### Provider pool and control boundary
+
+The durable design is an adapter-backed pool of approved, authorized providers,
+not a blind list of scraped mirrors. Each candidate must pass a manifest probe,
+the first media-segment probe, content-type checks, and language/track checks.
+Provider health should use a circuit breaker with cooldown, rate-limit-aware
+backoff, short signed-URL TTLs, and per-title/per-episode metrics. A dead route
+can then be removed automatically without routing playback into an unrelated
+web embed. No provider can auto-create a dub that the rights-holder has not
+published.
+
+For a larger distribution, the existing Worker control channel can carry a
+small fail-open document with `schema_version`, `disabled_providers`,
+`refresh_interval_ms`, `banner`, and `min_supported_version`. The app stores
+the last known-good document, validates bounds, and starts normally if the
+control document is unavailable. It may disable a failing provider or show a
+status message; it must not carry credentials, signing keys, or arbitrary code.
+
+### Verification and handoff
+
+- Source/build: Kotlin compile, unit tests, lint, debug assembly, and diff
+  checks passed before the 0.4.118 version bump. Re-run the full release build
+  after the bump.
+- Emulator: the patched build has proved global Search -> canonical Tougen
+  Anki Season 2 details, Black Clover Season 2 episode 8 English and Japanese
+  source selection/native playback, Naruto Shippuden episode 1 native English
+  playback, and D-pad navigation through the recovery/source-picker flow.
+- Backend: deployment `8ea8e661` contains the verified edge ladder. Production
+  endpoint checks can still transiently return 404 during upstream rate-limit
+  windows; that is an upstream availability signal, not permission to claim
+  universal playback.
+- User-owned gate: a physical VSeeBox must still verify DNS, controller focus,
+  English audio, Japanese subtitles, resume, intro skip, and a sustained
+  long-session play. Emulator proof does not replace that gate.
+
+### Build, release, and recovery
+
+From the APK repository, run `cmd /c gradlew.bat :app:compileDebugKotlin
+:app:testDebugUnitTest :app:lintDebug`, then `cmd /c gradlew.bat
+:app:assembleDebug :app:assembleRelease`. Install the debug APK on
+`Television_1080p` before publishing. Release only the scoped APK files plus
+this document; leave telemetry, photos, Wrangler state, emulator captures, and
+other unrelated dirty files untouched. If the provider canary fails after
+release, disable that provider through the validated control document or ship
+an adapter repair; do not broaden retries indefinitely.

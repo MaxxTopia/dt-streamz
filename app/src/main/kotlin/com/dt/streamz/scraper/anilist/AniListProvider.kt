@@ -191,7 +191,17 @@ class AniListProvider : Provider {
         )
     }
 
-    override suspend fun streams(titleId: String, episode: Episode): List<StreamSource> {
+    override suspend fun streams(titleId: String, episode: Episode): List<StreamSource> =
+        streamsInternal(titleId, episode, forceRefresh = false)
+
+    override suspend fun streamsFresh(titleId: String, episode: Episode): List<StreamSource> =
+        streamsInternal(titleId, episode, forceRefresh = true)
+
+    private suspend fun streamsInternal(
+        titleId: String,
+        episode: Episode,
+        forceRefresh: Boolean,
+    ): List<StreamSource> {
         val ep = episode.id.removePrefix("ep:").toIntOrNull() ?: episode.number
         // Prefer the first-party gogoanime/megavid relay for every anime,
         // including Naruto. The old Naruto-only MegaPlay AJAX response changed
@@ -201,10 +211,10 @@ class AniListProvider : Provider {
         // upstream it only creates a misleading 404 option in the picker.
         val (dubResolution, subResolution) = coroutineScope {
             val dub = async {
-                VidNestNativeResolver.resolveAnimeWithReason(titleId, ep, "dub")
+                VidNestNativeResolver.resolveAnimeWithReason(titleId, ep, "dub", forceRefresh)
             }
             val sub = async {
-                VidNestNativeResolver.resolveAnimeWithReason(titleId, ep, "sub")
+                VidNestNativeResolver.resolveAnimeWithReason(titleId, ep, "sub", forceRefresh)
             }
             dub.await() to sub.await()
         }
@@ -213,8 +223,17 @@ class AniListProvider : Provider {
         } else {
             null
         }
-        val nativeDub = dubResolution.source ?: fallbackDub
-        val nativeSub = subResolution.source
+        val nativeDubSources = buildList {
+            dubResolution.source?.let(::add)
+            addAll(dubResolution.fallbackSources)
+            if (isEmpty()) fallbackDub?.let(::add)
+        }
+        val nativeSubSources = buildList {
+            subResolution.source?.let(::add)
+            addAll(subResolution.fallbackSources)
+        }
+        val nativeDub = nativeDubSources.firstOrNull()
+        val nativeSub = nativeSubSources.firstOrNull()
         DebugLog.i(
             TAG,
             "streams($titleId ep=$ep) -> " +
@@ -238,7 +257,8 @@ class AniListProvider : Provider {
                     },
             )
         }
-        return listOfNotNull(nativeDub, nativeSub)
+        return (nativeDubSources + nativeSubSources)
+            .distinctBy { it.url }
     }
 
     // --- helpers ---
