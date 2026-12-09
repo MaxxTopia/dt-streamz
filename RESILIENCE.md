@@ -942,7 +942,7 @@ debug/release assembly, and diff checks pass; GitHub Actions run `40454927838`
 uploaded the signed APK. Emulator/device playback and physical remote behavior
 remain unverified until the VSeeBox is tested.
 
-## 2026-12-09 APKBox playback resilience checkpoint (v0.4.118 candidate)
+## 2026-12-09 APKBox playback resilience checkpoint (v0.4.118 live)
 
 The recent playback regression was not one Android-only defect. The anime
 resolver was effectively trusting one short-lived signed HLS route, while the
@@ -999,9 +999,8 @@ status message; it must not carry credentials, signing keys, or arbitrary code.
 
 ### Verification and handoff
 
-- Source/build: Kotlin compile, unit tests, lint, debug assembly, and diff
-  checks passed before the 0.4.118 version bump. Re-run the full release build
-  after the bump.
+- Source/build: Kotlin compile, unit tests, lint, debug assembly, signed release
+  assembly, and diff checks passed after the 0.4.118 version bump.
 - Emulator: the patched build has proved global Search -> canonical Tougen
   Anki Season 2 details, Black Clover Season 2 episode 8 English and Japanese
   source selection/native playback, Naruto Shippuden episode 1 native English
@@ -1010,6 +1009,12 @@ status message; it must not carry credentials, signing keys, or arbitrary code.
   endpoint checks can still transiently return 404 during upstream rate-limit
   windows; that is an upstream availability signal, not permission to claim
   universal playback.
+- Release: APK commit `666b5c4`, tag `v0.4.118`, and GitHub Actions run
+  `48406745675` completed successfully. The non-draft hosted asset is
+  `dt-streamz.apk`, package `com.dt.streamz`, versionCode 132, versionName
+  `0.4.118`, SHA-256
+  `24B264C595D522E649083082A8AEC474D87016469A78698694854821BBD683E4`, and
+  certificate `CN=DT Streamz, O=Personal, L=Local, C=US`.
 - User-owned gate: a physical VSeeBox must still verify DNS, controller focus,
   English audio, Japanese subtitles, resume, intro skip, and a sustained
   long-session play. Emulator proof does not replace that gate.
