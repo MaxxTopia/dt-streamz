@@ -31,6 +31,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
@@ -168,7 +169,7 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 14.dp),
+            .padding(start = 28.dp, top = 14.dp, end = 28.dp, bottom = 72.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         androidx.compose.foundation.layout.Row(
@@ -770,7 +771,8 @@ private fun ContinueCard(
         Text(
             text = entry.titleName,
             style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             color = if (focused) MaterialTheme.colorScheme.onBackground
             else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
         )
@@ -1030,6 +1032,7 @@ internal fun PosterCard(
             text = result.title,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             color = if (focused) MaterialTheme.colorScheme.onBackground
             else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
         )

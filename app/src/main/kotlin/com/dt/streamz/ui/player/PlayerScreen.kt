@@ -60,6 +60,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -74,6 +75,7 @@ import com.dt.streamz.DtApplication
 import com.dt.streamz.data.AudioOption
 import com.dt.streamz.data.StreamKind
 import com.dt.streamz.data.SubtitleTrack
+import com.dt.streamz.diag.DebugLog
 import com.dt.streamz.ui.twitchchat.TwitchChatOverlay
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -92,6 +94,10 @@ private const val VOD_STALL_TIMEOUT_MS = 12_000L
 private const val LIVE_STALL_TIMEOUT_MS = 10_000L
 private const val MAX_STALL_RECOVERY_ATTEMPTS = 2
 private const val INTRO_SKIP_POLL_INTERVAL_MS = 500L
+private const val BUFFER_PROGRESS_STEP_MS = 500L
+private const val HEALTHY_BUFFER_AHEAD_MS = 10_000L
+private const val MIN_BUFFER_FOR_GROWTH_WAIT_MS = 3_000L
+private const val BUFFER_GROWTH_GRACE_MS = 8_000L
 
 /**
  * Media3 1.5 moved subtitle parsing into extraction by default. External
@@ -248,19 +254,20 @@ fun PlayerScreen(
             exoPlayer.duration > 0
     }
     val player = remember(url, effectiveAudioUrl, retryNonce) {
-        // Deep buffers (VOD): YouTube here is a fixed-bitrate progressive stream
-        // with no adaptive downshift, and googlevideo throttles the download —
-        // so we hold a large cushion (up to 3min, keep ≥30s ahead) to ride out
-        // short Wi-Fi throughput dips. Live uses a small start-gate so it starts
-        // promptly a few seconds behind the edge (paired with the live target
-        // offset below).
+        val createdAtMs = SystemClock.elapsedRealtime()
+        // Deep buffers (VOD): fixed-bitrate and HLS routes can briefly lose
+        // throughput on a TV box, so keep a real cushion before and after a
+        // rebuffer. This cannot make Wi-Fi faster; it gives the player time to
+        // ride out short dips without presenting a reconnect state. Live uses a
+        // small start-gate so it starts promptly behind the edge.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ if (live) 8_000 else 30_000,
+                /* minBufferMs = */ if (live) 8_000 else 45_000,
                 /* maxBufferMs = */ if (live) 50_000 else 180_000,
-                /* bufferForPlaybackMs = */ if (live) 1_500 else 3_000,
-                /* bufferForPlaybackAfterRebufferMs = */ if (live) 2_000 else 8_000,
+                /* bufferForPlaybackMs = */ if (live) 1_500 else 12_000,
+                /* bufferForPlaybackAfterRebufferMs = */ if (live) 2_000 else 15_000,
             )
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val exoPlayer = ExoPlayer.Builder(context)
             .setRenderersFactory(LegacySubtitleRenderersFactory(context))
@@ -271,6 +278,11 @@ fun PlayerScreen(
             .setSeekForwardIncrementMs(10_000)
             .build()
         exoPlayer.apply {
+                // HLS's default closest-sync seek can round a resume/recovery
+                // target by a keyframe. Exact seeks prevent that from looking
+                // like a random one-to-two-second jump. The player still
+                // decodes from the preceding keyframe internally.
+                setSeekParameters(SeekParameters.EXACT)
                 preferredAudioLanguage?.let { language ->
                     trackSelectionParameters = trackSelectionParameters.buildUpon()
                         .setPreferredAudioLanguage(language)
@@ -284,6 +296,48 @@ fun PlayerScreen(
                     ),
                 )
                 addListener(object : Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        DebugLog.i(
+                            "DtPlayer",
+                            "first frame after ${SystemClock.elapsedRealtime() - createdAtMs}ms " +
+                                "host=${Uri.parse(url).host.orEmpty()}",
+                        )
+                    }
+
+                    override fun onIsLoadingChanged(isLoading: Boolean) {
+                        DebugLog.d(
+                            "DtPlayer",
+                            "loading=$isLoading state=${playbackStateName(exoPlayer.playbackState)} " +
+                                "pos=${exoPlayer.currentPosition.coerceAtLeast(0L)} " +
+                                "buffered=${exoPlayer.bufferedPosition.coerceAtLeast(0L)}",
+                        )
+                    }
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        DebugLog.d(
+                            "DtPlayer",
+                            "playing=$isPlaying state=${playbackStateName(exoPlayer.playbackState)} " +
+                                "pos=${exoPlayer.currentPosition.coerceAtLeast(0L)}",
+                        )
+                    }
+
+                    override fun onPositionDiscontinuity(
+                        oldPosition: Player.PositionInfo,
+                        newPosition: Player.PositionInfo,
+                        reason: Int,
+                    ) {
+                        val deltaMs = newPosition.positionMs - oldPosition.positionMs
+                        // Natural HLS progression does not generate a position
+                        // discontinuity. Record every explicit jump so a box
+                        // report can distinguish a seek/intro skip from a
+                        // provider timestamp gap or decoder correction.
+                        DebugLog.w(
+                            "DtPlayer",
+                            "position discontinuity delta=${deltaMs}ms reason=$reason " +
+                                "from=${oldPosition.positionMs} to=${newPosition.positionMs}",
+                        )
+                    }
+
                     // Persist the user's CC choice (YouTube only) so it sticks
                     // across videos. Fires on the initial selection too — that
                     // just re-saves the current value, which is harmless.
@@ -309,6 +363,11 @@ fun PlayerScreen(
                     override fun onPlayerError(error: PlaybackException) {
                         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val duration = exoPlayer.duration
+                        DebugLog.e(
+                            "DtPlayer",
+                            "error=${error.errorCodeName} position=$position " +
+                                "state=${playbackStateName(exoPlayer.playbackState)}",
+                        )
                         findHttpResponseFailure(error)?.let { failure ->
                             Log.e(
                                 "DtPlayer",
@@ -333,6 +392,12 @@ fun PlayerScreen(
                     // episode / live (the host guards on episode context).
                     override fun onPlaybackStateChanged(state: Int) {
                         updateLiveDvrState(exoPlayer)
+                        DebugLog.i(
+                            "DtPlayer",
+                            "state=${playbackStateName(state)} loading=${exoPlayer.isLoading} " +
+                                "pos=${exoPlayer.currentPosition.coerceAtLeast(0L)} " +
+                                "buffered=${exoPlayer.bufferedPosition.coerceAtLeast(0L)}",
+                        )
                         if (state == Player.STATE_ENDED) onEndedCb()
                     }
                 })
@@ -390,7 +455,9 @@ fun PlayerScreen(
     // stale-live-playlist cases without interfering with an intentional pause.
     LaunchedEffect(player, live) {
         var lastPositionMs = player.currentPosition.coerceAtLeast(0L)
+        var lastBufferedPositionMs = player.bufferedPosition.coerceAtLeast(lastPositionMs)
         var lastProgressAt = SystemClock.elapsedRealtime()
+        var lastBufferedProgressAt = lastProgressAt
         var recoveryAttempts = 0
         var reachedReady = false
 
@@ -398,6 +465,8 @@ fun PlayerScreen(
             delay(STALL_POLL_INTERVAL_MS)
             val state = player.playbackState
             val position = player.currentPosition.coerceAtLeast(0L)
+            val bufferedPosition = player.bufferedPosition.coerceAtLeast(position)
+            val bufferedAheadMs = (bufferedPosition - position).coerceAtLeast(0L)
             val now = SystemClock.elapsedRealtime()
 
             if (state == Player.STATE_READY) reachedReady = true
@@ -408,6 +477,11 @@ fun PlayerScreen(
             } else if (position != lastPositionMs) {
                 lastPositionMs = position
             }
+            val bufferProgressed = bufferedPosition > lastBufferedPositionMs + BUFFER_PROGRESS_STEP_MS
+            if (bufferProgressed) {
+                lastBufferedPositionMs = bufferedPosition
+                lastBufferedProgressAt = now
+            }
 
             // playWhenReady is false for a real user pause. Reset the clock so
             // resuming later does not immediately trigger a false recovery.
@@ -416,6 +490,17 @@ fun PlayerScreen(
                     lastProgressAt = now
                     recoveryAttempts = 0
                 }
+                continue
+            }
+
+            val bufferStillGrowing = !live &&
+                state == Player.STATE_BUFFERING &&
+                bufferedAheadMs >= MIN_BUFFER_FOR_GROWTH_WAIT_MS &&
+                now - lastBufferedProgressAt < BUFFER_GROWTH_GRACE_MS
+            if (bufferStillGrowing) {
+                // A slow HLS download is not a dead player. Let LoadControl keep
+                // filling the buffer instead of re-preparing the same route.
+                lastProgressAt = now
                 continue
             }
 
@@ -430,14 +515,37 @@ fun PlayerScreen(
 
             if (recoveryAttempts < MAX_STALL_RECOVERY_ATTEMPTS) {
                 recoveryAttempts++
-                recoveryNotice = if (live) "Reconnecting live stream…" else "Reconnecting…"
+                val hasBufferedRecoveryPath = !live && bufferedAheadMs >= HEALTHY_BUFFER_AHEAD_MS
+                val retainBufferedPath = hasBufferedRecoveryPath && recoveryAttempts == 1
+                recoveryNotice = when {
+                    live -> "Reconnecting live stream…"
+                    retainBufferedPath -> "Resuming playback…"
+                    hasBufferedRecoveryPath -> "Resetting playback…"
+                    state == Player.STATE_BUFFERING -> "Waiting for stream data…"
+                    else -> "Reconnecting…"
+                }
+                DebugLog.w(
+                    "DtPlayer",
+                    "stall recovery attempt=$recoveryAttempts state=${playbackStateName(state)} " +
+                        "position=$resumePosition buffered=$bufferedPosition " +
+                        "bufferAhead=$bufferedAheadMs bufferProgressed=$bufferProgressed " +
+                            "mode=${if (retainBufferedPath) "buffered-seek" else "reprepare"}",
+                )
                 runCatching {
-                    // Re-prepare the existing source. Media3 1.5 does not
-                    // expose a public retry() method; prepare() is the
-                    // supported recovery path and the seek is retained while
-                    // the source loads again.
-                    player.prepare()
-                    if (live) player.seekToDefaultPosition() else player.seekTo(resumePosition)
+                    if (retainBufferedPath) {
+                        // The old path re-prepared even when tens of seconds
+                        // were already buffered, which discarded the healthy
+                        // cushion and caused the visible reconnect loop. A
+                        // precise in-buffer seek nudges a stuck renderer while
+                        // retaining the downloaded media.
+                        player.seekTo(resumePosition)
+                    } else {
+                        // For a genuinely empty/expired buffer, re-prepare the
+                        // existing source. Media3 1.5 does not expose a public
+                        // retry() method; prepare() is the supported path.
+                        player.prepare()
+                        if (live) player.seekToDefaultPosition() else player.seekTo(resumePosition)
+                    }
                     player.playWhenReady = true
                 }
                 lastProgressAt = now
@@ -445,8 +553,12 @@ fun PlayerScreen(
             }
 
             val fallback = onPlaybackErrorCb
-            if (fallback != null) {
+            if (fallback != null && bufferedAheadMs < HEALTHY_BUFFER_AHEAD_MS) {
                 fallback(resumePosition)
+            } else if (bufferedAheadMs >= HEALTHY_BUFFER_AHEAD_MS) {
+                playbackError =
+                    "The stream buffered successfully, but the device decoder stopped. Retry resets playback at " +
+                        "the current position."
             } else {
                 playbackError = if (live) "live stream stalled" else "playback stalled"
             }
@@ -817,6 +929,14 @@ private fun findHttpResponseFailure(error: PlaybackException): HttpDataSource.In
         cause = cause.cause
     }
     return null
+}
+
+private fun playbackStateName(state: Int): String = when (state) {
+    Player.STATE_IDLE -> "IDLE"
+    Player.STATE_BUFFERING -> "BUFFERING"
+    Player.STATE_READY -> "READY"
+    Player.STATE_ENDED -> "ENDED"
+    else -> "UNKNOWN($state)"
 }
 
 /** Walk the ContextWrapper chain to the hosting MainActivity (or null). */

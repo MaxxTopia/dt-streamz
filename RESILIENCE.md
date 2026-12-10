@@ -1028,4 +1028,63 @@ From the APK repository, run `cmd /c gradlew.bat :app:compileDebugKotlin
 this document; leave telemetry, photos, Wrangler state, emulator captures, and
 other unrelated dirty files untouched. If the provider canary fails after
 release, disable that provider through the validated control document or ship
-an adapter repair; do not broaden retries indefinitely.
+ an adapter repair; do not broaden retries indefinitely.
+
+## 2026-12-10 APKBox VOD buffering checkpoint (v0.4.119 candidate)
+
+The episode 89 report exposed a second failure mode after the route recovery
+work: a VOD HLS route can be valid but still be sensitive to a short Wi-Fi or
+decoder pause. The live episode 89 route currently publishes one 1080p HLS
+variant, so the client cannot create a lower-quality adaptive stream when the
+connection briefly falls behind. The earlier watchdog could also re-prepare
+while that VOD buffer was still growing, turning a recoverable pause into an
+unnecessary reconnect or false source failure. The emulator also logged an
+Android audio-buffer underrun and AudioTrack restart during a successful run;
+that is a device audio signal, not evidence that the HLS route returned 404.
+
+### Changes in this candidate
+
+- VOD buffering now targets 45 seconds minimum, 180 seconds maximum, 12
+  seconds before first playback, and 15 seconds after a rebuffer. This cushions
+  short Wi-Fi dips without claiming to increase the available bandwidth.
+- The watchdog waits while a VOD buffer has at least 3 seconds ahead and has
+  grown within the last 8 seconds. Recovery first seeks inside the retained
+  buffer; only the next bounded attempt re-prepares the player at the current
+  position.
+- VOD seeks use exact seek parameters so resume and recovery do not
+  intentionally round to a nearby keyframe. The decoder may still decode from
+  an earlier keyframe internally, but the requested presentation position is
+  preserved.
+- Decoder-stop messages remain distinct from route failures and retain Retry,
+  Change source, and Back focus. The error action row explicitly requests TV
+  focus after the overlay appears.
+- Home and Continue rows have bottom breathing room and ellipsize long titles
+  instead of clipping the last row or allowing text to cover adjacent content.
+
+### Verification and handoff
+
+- `:app:assembleDebug` and `:app:lintDebug` passed after the buffering and
+  layout changes. The API-30 `Television_1080p` emulator installed the debug
+  APK and reached Black Clover episode 89 through Resume -> English Dub ->
+  MegaVid HLS.
+- The patched player produced a first frame at the resumed position in about
+  2.1 seconds. Screenshots at approximately 25, 75, and 95 seconds all showed
+  real anime frames; the 75-second and 95-second frame hashes differed, and
+  no Media3 fatal error or reconnect overlay appeared. Android logged an
+  AudioFlinger/AudioTrack underrun and recovered without the app declaring a
+  source failure.
+- The source picker exposed separate English Dub and Japanese + Sub choices,
+  and the tested English route remained the selected HLS route. This is
+  emulator evidence only; it is not physical VSeeBox proof.
+- Release state is pending the final build, commit, tag, GitHub Actions
+  publication, and hosted-APK verification for `v0.4.119`.
+- The physical VSeeBox remains the user-owned gate: episode 89 from both fresh
+  start and resume, two to three minutes of sustained playback, English audio,
+  Japanese subtitles, intro skip, controller Retry/Change source/Back, and
+  long-title rendering on the bottom row. The device must also be checked for
+  DNS and firmware-specific decoder behavior.
+
+The long-term mitigation for the single-variant route is provider-side
+adaptive packaging or an approved lower-bitrate candidate, not unlimited
+client retries. Keep the existing verified-provider ladder and circuit-breaker
+boundary; do not add untested mirrors merely to hide a provider outage.
