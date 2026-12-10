@@ -1076,8 +1076,12 @@ that is a device audio signal, not evidence that the HLS route returned 404.
 - The source picker exposed separate English Dub and Japanese + Sub choices,
   and the tested English route remained the selected HLS route. This is
   emulator evidence only; it is not physical VSeeBox proof.
-- Release state is pending the final build, commit, tag, GitHub Actions
-  publication, and hosted-APK verification for `v0.4.119`.
+- Release: commit `72f5f87` and tag `v0.4.119` are pushed. GitHub Actions run
+  `48495400183` completed successfully and published the non-draft asset at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.119`. The hosted
+  APK is 13,196,484 bytes, package `com.dt.streamz`, versionCode 133,
+  versionName `0.4.119`, and SHA-256
+  `605E0C678D4FD8F047752751C20A91C7EEE84992D019D6FD17DA76C9FBF6A976`.
 - The physical VSeeBox remains the user-owned gate: episode 89 from both fresh
   start and resume, two to three minutes of sustained playback, English audio,
   Japanese subtitles, intro skip, controller Retry/Change source/Back, and
