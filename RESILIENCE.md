@@ -1092,3 +1092,42 @@ The long-term mitigation for the single-variant route is provider-side
 adaptive packaging or an approved lower-bitrate candidate, not unlimited
 client retries. Keep the existing verified-provider ladder and circuit-breaker
 boundary; do not add untested mirrors merely to hide a provider outage.
+
+## 2026-12-12 APKBox seek and intro checkpoint (v0.4.120)
+
+The latest Black Clover report has two different signals. A fresh API-30
+emulator soak of the current v0.4.119 player reached episode 89 at its resumed
+position in about 2.8 seconds and then ran for roughly 60 seconds without a
+second position discontinuity, fatal error, or reconnect overlay. That rules out
+an app-generated periodic seek in this sample, but it cannot rule out a provider
+HLS timestamp correction, a segment discontinuity, Wi-Fi loss, or a
+device-specific decoder jump on the VSeeBox. The existing exact-seek and deep
+VOD-buffer safeguards remain in place for those paths.
+
+### Changes in this candidate
+
+- A single LEFT/RIGHT tap remains an exact 10-second seek. Holding the D-pad
+  button now consumes Android TV repeat events at a bounded 220 ms cadence, so
+  an intro can be crossed with one deliberate hold instead of repeated taps.
+- AniList metadata now carries MAL id and runtime when available. Native anime
+  sources keep any verified provider chapter first; when none is supplied, a
+  short, optional AniSkip opening lookup can attach a verified opening range to
+  the source. A timeout or no-match is non-fatal and leaves normal manual seek
+  available; the app never guesses a title-wide timestamp.
+- Opening metadata is cached per title and episode, and the fallback MAL lookup
+  has its own short HTTP budget so it cannot become a playback dependency.
+
+### Verification and handoff
+
+- Verified: Kotlin compile, unit tests, lint, debug/release assembly, and
+  release APK installation/cold launch on the API-30 TV emulator. The installed
+  release reports versionCode 134 and versionName 0.4.120.
+- Verified in the debug candidate: Black Clover episode 89 resolved an opening
+  marker; a held RIGHT generated multiple +10-second discontinuities; and a
+  subsequent 45-second playback soak produced no app-generated discontinuity,
+  fatal player error, reconnect overlay, or AudioTrack underrun.
+- Pending: release publication and hosted APK verification.
+- User-owned gate: a physical VSeeBox must still verify episode 89 for several
+  minutes from fresh start and resume, a held RIGHT/LEFT seek, English audio,
+  Japanese subtitles, intro behavior, and Retry/Change source/Back focus. A
+  clean emulator soak does not prove provider or box-specific segment timing.

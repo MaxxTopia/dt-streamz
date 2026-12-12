@@ -94,6 +94,8 @@ private const val VOD_STALL_TIMEOUT_MS = 12_000L
 private const val LIVE_STALL_TIMEOUT_MS = 10_000L
 private const val MAX_STALL_RECOVERY_ATTEMPTS = 2
 private const val INTRO_SKIP_POLL_INTERVAL_MS = 500L
+/** Repeat a held TV seek key at a readable rate without changing tap semantics. */
+private const val SEEK_REPEAT_INTERVAL_MS = 220L
 private const val BUFFER_PROGRESS_STEP_MS = 500L
 private const val HEALTHY_BUFFER_AHEAD_MS = 10_000L
 private const val MIN_BUFFER_FOR_GROWTH_WAIT_MS = 3_000L
@@ -197,6 +199,7 @@ fun PlayerScreen(
     var retryNonce by remember(url) { mutableStateOf(0) }
     var playbackError by remember(url) { mutableStateOf(playbackFailureReason) }
     var recoveryNotice by remember(url) { mutableStateOf<String?>(null) }
+    var lastSeekHandledAtMs by remember { mutableStateOf(0L) }
 
     LaunchedEffect(playbackFailureReason) {
         if (!playbackFailureReason.isNullOrBlank()) {
@@ -620,9 +623,17 @@ fun PlayerScreen(
                 when (event.keyCode) {
                     android.view.KeyEvent.KEYCODE_DPAD_LEFT,
                     android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (event.action == android.view.KeyEvent.ACTION_DOWN &&
-                            event.repeatCount == 0
-                        ) {
+                        // A tap remains one exact 10-second jump. Android TV
+                        // also emits repeat ACTION_DOWN events while the
+                        // remote button is held; consume those at a bounded
+                        // rate so an intro can be crossed with one hold
+                        // instead of a long series of individual taps.
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val shouldSeek = event.action == android.view.KeyEvent.ACTION_DOWN &&
+                            (event.repeatCount == 0 ||
+                                nowMs - lastSeekHandledAtMs >= SEEK_REPEAT_INTERVAL_MS)
+                        if (shouldSeek) {
+                            lastSeekHandledAtMs = nowMs
                             if (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
                                 currentPlayer.seekBack()
                                 recoveryNotice = "−10 seconds"

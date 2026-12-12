@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -24,6 +25,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * Anime via AniList (metadata) + the native first-party HLS relay (playback).
@@ -44,6 +48,12 @@ class AniListProvider : Provider {
     override val id = "anilist"
     override val displayName = "Anime"
     override val supportsAnime = true
+
+    // Details normally arrives before streams and supplies idMal. Keep the
+    // small cache on the provider so resume/recovery can add the same opening
+    // marker without making playback wait on another catalog request.
+    private val malIdCache = ConcurrentHashMap<String, Int>()
+    private val openingCache = ConcurrentHashMap<String, OpeningMarker>()
 
     override suspend fun browse(): List<SearchResult> = withContext(Dispatchers.IO) {
         val data = graphql(BROWSE_Q, "{}")
@@ -155,6 +165,7 @@ class AniListProvider : Provider {
             // handler treats it as a transient error and keeps the entry.
             throw java.io.IOException("AniList API unavailable and no cached metadata for $titleId")
         }
+        media?.get("idMal").int()?.takeIf { it > 0 }?.let { malIdCache[titleId] = it }
         val title = media?.let { animeTitle(it) } ?: cached?.title ?: titleId
         val poster = media?.path("coverImage")?.get("large").str() ?: cached?.poster
         val banner = media?.get("bannerImage").str() ?: poster
@@ -173,6 +184,11 @@ class AniListProvider : Provider {
             else -> 12
         }
         val n = epCount.coerceIn(1, 2000)
+        // AniList's duration is in minutes; the playback model and AniSkip
+        // both use seconds.
+        val runtimeSeconds = media?.get("duration").int()
+            ?.takeIf { it > 0 }
+            ?.times(60)
         val streamingTitles = media?.get("streamingEpisodes") as? JsonArray
         val episodeTitles = fetchTvMazeEpisodeTitles(title) + mapStreamingTitles(streamingTitles, n)
         DebugLog.i(TAG, "details($titleId) -> $n episodes")
@@ -185,6 +201,7 @@ class AniListProvider : Provider {
                     id = "ep:$it",
                     number = it,
                     title = episodeTitles[it] ?: "Episode $it",
+                    runtimeSeconds = runtimeSeconds,
                     isFiller = FillerCatalog.isNarutoShippudenFiller(titleId, it),
                 )
             },
@@ -257,11 +274,65 @@ class AniListProvider : Provider {
                     },
             )
         }
-        return (nativeDubSources + nativeSubSources)
+        val resolvedSources = (nativeDubSources + nativeSubSources)
             .distinctBy { it.url }
+        // Keep a provider-supplied chapter when one exists. Otherwise use a
+        // bounded AniSkip lookup for a verified opening range; a miss simply
+        // leaves the existing manual seek controls in place.
+        val providerIntro = resolvedSources.asSequence()
+            .mapNotNull { source ->
+                val start = source.introStartMs
+                val end = source.introEndMs
+                if (start != null && end != null && end > start) {
+                    OpeningMarker(start, end)
+                } else {
+                    null
+                }
+            }
+            .firstOrNull()
+        val intro = providerIntro ?: openingMarkerFor(titleId, episode, ep)
+        return resolvedSources.map { source ->
+            if (source.introStartMs != null && source.introEndMs != null || intro == null) {
+                source
+            } else {
+                source.copy(introStartMs = intro.startMs, introEndMs = intro.endMs)
+            }
+        }
     }
 
     // --- helpers ---
+
+    private suspend fun openingMarkerFor(
+        titleId: String,
+        episode: Episode,
+        episodeNumber: Int,
+    ): OpeningMarker? {
+        val cacheKey = "$titleId:$episodeNumber"
+        openingCache[cacheKey]?.let { return it }
+        val malId = malIdFor(titleId) ?: return null
+        val marker = AniSkipResolver.opening(malId, episodeNumber, episode.runtimeSeconds)
+        if (marker != null) openingCache[cacheKey] = marker
+        return marker
+    }
+
+    private suspend fun malIdFor(titleId: String): Int? {
+        malIdCache[titleId]?.let { return it }
+        val lookupClient = Http.client.newBuilder()
+            .callTimeout(MAL_ID_LOOKUP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+        val data = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(MAL_ID_LOOKUP_TIMEOUT_MS + 250L) {
+                graphql(
+                    ID_MAL_Q,
+                    """{"id":${titleId.toIntOrNull() ?: 0}}""",
+                    lookupClient,
+                )
+            }
+        } ?: return null
+        return data.path("data", "Media")?.get("idMal").int()
+            ?.takeIf { it > 0 }
+            ?.also { malIdCache[titleId] = it }
+    }
 
     private fun ensureCurrentSeasonCatalog(out: MutableList<SearchResult>) {
         if (out.none { it.id == BLACK_CLOVER_S2_ID }) out.add(BLACK_CLOVER_S2_RESULT)
@@ -380,7 +451,11 @@ class AniListProvider : Provider {
     }.onFailure { DebugLog.w(TAG, "TVMaze episode names unavailable: ${it.message}") }
         .getOrDefault(emptyMap())
 
-    private fun graphql(query: String, variables: String): JsonObject? = runCatching {
+    private fun graphql(
+        query: String,
+        variables: String,
+        client: OkHttpClient = Http.client,
+    ): JsonObject? = runCatching {
         val body = """{"query":${query.q()},"variables":$variables}"""
         val req = Request.Builder()
             .url(API)
@@ -389,7 +464,7 @@ class AniListProvider : Provider {
             .header("User-Agent", Http.DESKTOP_UA)
             .post(body.toRequestBody(JSON_MEDIA))
             .build()
-        Http.client.newCall(req).execute().use { resp ->
+        client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 DebugLog.w(TAG, "AniList HTTP ${resp.code}")
                 return@use null
@@ -412,6 +487,7 @@ class AniListProvider : Provider {
     companion object {
         private const val TAG = "AniList"
         private const val API = "https://graphql.anilist.co"
+        private const val MAL_ID_LOOKUP_TIMEOUT_MS = 1_200L
         private val JSON_MEDIA = "application/json".toMediaType()
         private val cache = mutableMapOf<String, SearchResult>()
 
@@ -460,12 +536,14 @@ class AniListProvider : Provider {
         private const val CURRENT_SEASON_FALLBACK_EPISODES = 10
 
         private const val MEDIA_FIELDS =
-            "id title{romaji english} episodes coverImage{large} seasonYear format"
+            "id idMal duration title{romaji english} episodes coverImage{large} seasonYear format"
         private const val BROWSE_Q =
             "query{ Page(perPage:24){ media(type:ANIME, sort:TRENDING_DESC, isAdult:false){ $MEDIA_FIELDS } } }"
         private const val SEARCH_Q =
             "query(\$s:String){ Page(perPage:24){ media(search:\$s, type:ANIME, sort:SEARCH_MATCH, isAdult:false){ $MEDIA_FIELDS } } }"
         private const val DETAILS_Q =
             "query(\$id:Int){ Media(id:\$id, type:ANIME){ $MEDIA_FIELDS bannerImage description(asHtml:false) nextAiringEpisode{episode} streamingEpisodes{title} } }"
+        private const val ID_MAL_Q =
+            "query(\$id:Int){ Media(id:\$id, type:ANIME){ idMal } }"
     }
 }
