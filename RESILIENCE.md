@@ -1126,7 +1126,11 @@ VOD-buffer safeguards remain in place for those paths.
   marker; a held RIGHT generated multiple +10-second discontinuities; and a
   subsequent 45-second playback soak produced no app-generated discontinuity,
   fatal player error, reconnect overlay, or AudioTrack underrun.
-- Pending: release publication and hosted APK verification.
+- Verified live release: commit `c470567`, tag `v0.4.120`, and GitHub Actions
+  run `48983667764` completed successfully. The non-draft GitHub release hosts
+  `dt-streamz.apk` (13,196,484 bytes), SHA-256
+  `15d717a2f9476bb0676e4c35f24f9745545de54386f857b45b408bfe1444de9e`, with
+  package `com.dt.streamz`, versionCode 134, and versionName 0.4.120.
 - User-owned gate: a physical VSeeBox must still verify episode 89 for several
   minutes from fresh start and resume, a held RIGHT/LEFT seek, English audio,
   Japanese subtitles, intro behavior, and Retry/Change source/Back focus. A
