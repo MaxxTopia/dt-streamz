@@ -100,7 +100,7 @@ private const val BUFFER_PROGRESS_STEP_MS = 500L
 private const val HEALTHY_BUFFER_AHEAD_MS = 10_000L
 private const val MIN_BUFFER_FOR_GROWTH_WAIT_MS = 3_000L
 private const val BUFFER_GROWTH_GRACE_MS = 8_000L
-/** Three post-start buffering transitions in this window indicate a bad edge. */
+/** Three post-start buffering transitions in this window warrant a user choice. */
 private const val REBUFFER_BURST_WINDOW_MS = 45_000L
 private const val REBUFFER_BURST_LIMIT = 3
 /** Do not count buffering caused by an intentional seek as route failure. */
@@ -204,10 +204,17 @@ fun PlayerScreen(
     var retryNonce by remember(url) { mutableStateOf(0) }
     var playbackError by remember(url) { mutableStateOf(playbackFailureReason) }
     var recoveryNotice by remember(url) { mutableStateOf<String?>(null) }
+    var rebufferChoiceVisible by remember(url, retryNonce) { mutableStateOf(false) }
+    var rebufferChoicePositionMs by remember(url, retryNonce) { mutableStateOf(0L) }
+    var allowRecoverableRebuffering by remember(url, retryNonce) { mutableStateOf(false) }
     var lastSeekHandledAtMs by remember { mutableStateOf(0L) }
+    val rebufferChoiceOpenState = rememberUpdatedState(rebufferChoiceVisible)
+    val allowRecoverableRebufferingState = rememberUpdatedState(allowRecoverableRebuffering)
+    val rebufferChoiceFocus = remember(url, retryNonce) { FocusRequester() }
 
     LaunchedEffect(playbackFailureReason) {
         if (!playbackFailureReason.isNullOrBlank()) {
+            rebufferChoiceVisible = false
             playbackError = playbackFailureReason
         }
     }
@@ -397,6 +404,8 @@ fun PlayerScreen(
                         // If the host registered a fallback (YouTube -> embed),
                         // hand off immediately — no toast, least delay.
                         val fallback = onPlaybackErrorCb
+                        rebufferChoiceVisible = false
+                        optionsOpen = false
                         if (fallback != null) {
                             fallback(position)
                         } else {
@@ -543,9 +552,10 @@ fun PlayerScreen(
             // A route can keep advancing while still rebuffering often enough
             // to be visibly broken. The long non-progress watchdog cannot see
             // that pattern because every brief recovery resets lastProgressAt.
-            // Switch only after READY, ignore intentional seeks, and keep the
-            // existing route-level attempt/fallback budget in charge.
+            // After READY, give the viewer a choice for this pattern; the long
+            // watchdog below still owns automatic recovery for no progress.
             val rebufferBurst = !live &&
+                !allowRecoverableRebufferingState.value &&
                 rebufferTracker.recentCount(now) >= REBUFFER_BURST_LIMIT
             if (rebufferBurst) {
                 val resumePosition = position
@@ -553,20 +563,22 @@ fun PlayerScreen(
                     val duration = player.duration
                     onProgressCb(resumePosition, if (duration > 0L) duration else 0L)
                 }
-                val fallback = onPlaybackErrorCb
-                if (fallback != null) {
-                    recoveryNotice = "Stream is repeatedly buffering — switching source…"
-                    DebugLog.w(
-                        "DtPlayer",
-                        "rebuffer burst count=${rebufferTracker.recentCount(now)} " +
-                            "position=$resumePosition buffered=$bufferedPosition",
-                    )
-                    fallback(resumePosition)
-                } else {
-                    playbackError =
-                        "This source repeatedly rebuffered. Try Retry or Change source."
-                }
-                break
+                // Repeated short stalls are not proof that the route is dead:
+                // the playhead may still be advancing and the user may prefer
+                // to wait rather than change language/source. Stop counting
+                // this burst and put the choice in a focusable Compose layer.
+                // The long no-progress watchdog below remains responsible for
+                // genuinely stalled playback.
+                rebufferChoicePositionMs = resumePosition
+                rebufferChoiceVisible = true
+                optionsOpen = false
+                rebufferTracker.clear()
+                DebugLog.w(
+                    "DtPlayer",
+                    "rebuffer burst count=${REBUFFER_BURST_LIMIT} " +
+                        "prompting user position=$resumePosition buffered=$bufferedPosition",
+                )
+                continue
             }
 
             if (now - lastProgressAt < timeoutMs) continue
@@ -664,6 +676,25 @@ fun PlayerScreen(
         }
     }
 
+    fun continueOnCurrentSource() {
+        // A user decision is scoped to this URL/retry instance. It lets a
+        // watchable-but-annoying route continue without reopening the prompt
+        // after every small buffering recovery.
+        allowRecoverableRebuffering = true
+        rebufferChoiceVisible = false
+        rebufferTracker.clear()
+        player.playWhenReady = true
+        recoveryNotice = "Continuing on this source"
+        playerViewRef?.requestFocus()
+    }
+
+    fun trySameLanguageSource() {
+        val position = rebufferChoicePositionMs.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
+        rebufferChoiceVisible = false
+        recoveryNotice = "Trying another same-language source…"
+        onPlaybackErrorCb?.invoke(position)
+    }
+
     val activePlayerState = rememberUpdatedState(player)
     val optionsOpenState = rememberUpdatedState(optionsOpen)
     val playbackErrorState = rememberUpdatedState(playbackError)
@@ -678,7 +709,10 @@ fun PlayerScreen(
             if (optionsOpen) false else { optionsOpen = true; true }
         }
         activity?.playerTransportHandler = { event ->
-            if (optionsOpenState.value || playbackErrorState.value != null) {
+            if (optionsOpenState.value ||
+                playbackErrorState.value != null ||
+                rebufferChoiceOpenState.value
+            ) {
                 false
             } else {
                 val currentPlayer = activePlayerState.value
@@ -985,6 +1019,68 @@ fun PlayerScreen(
                         }
                         if (onChangeSource != null) {
                             PlayerChip("Change source", onClick = onChangeSource)
+                        }
+                        PlayerChip("Back", onClick = onExitCb)
+                    }
+                }
+            }
+        }
+        if (rebufferChoiceVisible && playbackError == null) {
+            BackHandler(enabled = true) {
+                // BACK dismisses the decision and keeps the current route. A
+                // second BACK can then leave the player normally.
+                continueOnCurrentSource()
+            }
+            LaunchedEffect(Unit) {
+                // PlayerView is a native focus owner and otherwise keeps
+                // swallowing the remote even though this overlay is visible.
+                playerViewRef?.clearFocus()
+                playerViewRef?.hideController()
+                delay(50)
+                runCatching { rebufferChoiceFocus.requestFocus() }
+                delay(150)
+                runCatching { rebufferChoiceFocus.requestFocus() }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.78f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(32.dp),
+                ) {
+                    Text(
+                        text = "Stream is buffering",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = "Playback is still available, but this source has paused several times.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.72f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PlayerChip(
+                            label = "Keep watching",
+                            modifier = Modifier.focusRequester(rebufferChoiceFocus),
+                            onClick = ::continueOnCurrentSource,
+                        )
+                        PlayerChip("Retry", onClick = {
+                            rebufferChoiceVisible = false
+                            allowRecoverableRebuffering = false
+                            retryNonce++
+                        })
+                        if (onPlaybackErrorCb != null) {
+                            PlayerChip("Try same language", onClick = ::trySameLanguageSource)
+                        }
+                        if (onChangeSource != null) {
+                            PlayerChip("Change source", onClick = {
+                                rebufferChoiceVisible = false
+                                onChangeSource()
+                            })
                         }
                         PlayerChip("Back", onClick = onExitCb)
                     }

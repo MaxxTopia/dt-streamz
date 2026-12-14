@@ -1214,7 +1214,7 @@ chat was the only Twitch-specific surface reducing that video area.
   for Twitch search keyboard focus, archive scrolling, VOD resume/seek, live
   chat/fullscreen, and player error-button focus.
 
-## 2026-12-14 Anime repeated-rebuffer failover (working-tree candidate)
+## 2026-12-14 Anime repeated-rebuffer recovery and user override (working-tree candidate)
 
 The long player watchdog already recovered a route after roughly twelve
 seconds of total non-progress. That did not catch a route which repeatedly
@@ -1225,13 +1225,22 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
 
 - Added a bounded `PlaybackRebufferTracker` for one native player source. After
   the player has reached `READY`, three real `BUFFERING` transitions inside
-  forty-five seconds mark that edge as unhealthy.
+  forty-five seconds open a recovery choice rather than forcing a source
+  change. A route can still be annoying but watchable, and the viewer decides
+  whether to stay on it.
 - Intentional D-pad/intro seeks suppress the signal briefly, so skipping an
   opening cannot trigger an unnecessary source change.
-- The existing `onPlaybackError` route callback handles recovery. For anime it
-  selects an already-admitted backup with the same English/Japanese audio mode,
-  keeps the current position, and remains subject to the existing bounded
-  recovery attempts. No untested mirror and no unlimited retry loop were added.
+- The recovery choice is a controller-focused Compose overlay with `Keep
+  watching`, `Retry`, `Try same language`, `Change source` when available, and
+  `Back`. The native `PlayerView` releases focus before the first action is
+  requested, and the Activity lets D-pad events reach the overlay while it is
+  open. `Keep watching` suppresses further short-rebuffer prompts for the
+  current URL/retry instance without disabling the long no-progress watchdog.
+- If the viewer chooses `Try same language`, the existing `onPlaybackError`
+  route callback selects an already-admitted backup with the same
+  English/Japanese audio mode, keeps the current position, and remains subject
+  to the existing bounded recovery attempts. No untested mirror and no
+  unlimited retry loop were added.
 - If no same-language candidate exists, recovery makes bounded fresh provider
   requests on its limited recovery attempts, still in the same audio mode,
   rather than silently switching Dub to Sub or vice versa. If those also fail,
@@ -1247,7 +1256,11 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
   `:app:compileDebugKotlin`, `:app:lintDebug`, `:app:assembleDebug`, and
   `:app:assembleRelease` (`BUILD SUCCESSFUL`; the new tracker tests were
   included). `git diff --check` also passed.
-- Built artifacts: debug APK SHA-256
+- After the user-choice change, the same unit-test, compile, lint, and signed
+  release-assembly gate passed again. The final release APK is 13,212,984
+  bytes with SHA-256
+  `D79EB203520C4E70958BEC7A4BC8102ECC2FEA4F6E058CD4A94C1462C6B253F9`.
+- The superseded failover-only build artifacts were: debug APK SHA-256
   `C54A5AA5CA80A7255B46D1BA34457675F78517580726B7AA2B0D35094128AE34` and
   release APK SHA-256
   `AF86679325515B638FCD0D5768A5BE84B89C0923EA6791CA4D024D3274E6C828`.
@@ -1256,6 +1269,8 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
   `com.dt.streamz` versionCode 135/versionName 0.4.121, launched into
   `MainActivity`, accepted D-pad input, exposed 19 focusable UI nodes, and
   produced no app fatal exception in the smoke log.
+- The final rebuilt release was reinstalled over that same package and passed
+  the same launch, D-pad, 19-focusable-node, and no-fatal-exception smoke.
 - Provider playback and physical VSeeBox proof remain open. Emulator launch
   and controller wiring do not prove that the provider delivers Black Clover
   episode 94 segments reliably on the box.
@@ -1269,6 +1284,6 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
 
 | Risk | Detection | Containment | Recovery class |
 | --- | --- | --- | --- |
-| Anime HLS edge repeatedly rebuffers but still advances | Three post-READY `BUFFERING` transitions in 45 seconds, excluding intentional seeks | Switch through the existing same-language admitted-edge callback and preserve position | RESTART |
+| Anime HLS edge repeatedly rebuffers but still advances | Three post-READY `BUFFERING` transitions in 45 seconds, excluding intentional seeks | Let the viewer keep watching or explicitly try a same-language route; preserve position either way | HOT/UI |
 | All same-language edges are unhealthy | Existing bounded recovery attempts are exhausted or every candidate fails probing | Show the provider/player reason and keep Retry, Change source, and Back focusable | REBUILD |
 | Provider publishes only one high-bitrate rendition | Route probe succeeds but the TV still buffers on sustained playback | Do not pretend failover changes bitrate; add an approved adaptive/lower-bitrate provider route separately | REBUILD |
