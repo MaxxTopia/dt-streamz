@@ -1213,3 +1213,49 @@ chat was the only Twitch-specific surface reducing that video area.
   proof exists for this release. Physical VSeeBox verification is still owed
   for Twitch search keyboard focus, archive scrolling, VOD resume/seek, live
   chat/fullscreen, and player error-button focus.
+
+## 2026-12-14 Anime repeated-rebuffer failover (working-tree candidate)
+
+The long player watchdog already recovered a route after roughly twelve
+seconds of total non-progress. That did not catch a route which repeatedly
+rebuffered for short periods while still advancing the playhead, which matches
+the freezes and one-to-two-second skips reported during Black Clover playback.
+
+### Changes in this candidate
+
+- Added a bounded `PlaybackRebufferTracker` for one native player source. After
+  the player has reached `READY`, three real `BUFFERING` transitions inside
+  forty-five seconds mark that edge as unhealthy.
+- Intentional D-pad/intro seeks suppress the signal briefly, so skipping an
+  opening cannot trigger an unnecessary source change.
+- The existing `onPlaybackError` route callback handles recovery. For anime it
+  selects an already-admitted backup with the same English/Japanese audio mode,
+  keeps the current position, and remains subject to the existing bounded
+  recovery attempts. No untested mirror and no unlimited retry loop were added.
+- If no route callback exists, the player now exposes a direct repeated-buffer
+  message instead of leaving the user on a silent black screen.
+
+### Verification and handoff
+
+- Passed in the isolated worktree: `:app:testDebugUnitTest` and
+  `:app:compileDebugKotlin` (`BUILD SUCCESSFUL`; the new tracker tests were
+  included). `git diff --check` also passed.
+- The combined lint/debug/release packaging attempt was blocked by the host
+  running out of C: drive space during Android resource/native packaging. No
+  APK from this candidate was produced, installed, published, or claimed live.
+- Emulator and physical VSeeBox playback proof remain open. The emulator's
+  `Television_1080p` AVD currently occupies about 15 GB, so the host needs
+  safe disk headroom before a clean install/controller smoke test.
+- User-owned gate: on the next install, play Black Clover season 1 episode 94
+  in English from a fresh start and Resume, hold RIGHT across the intro, then
+  watch at least five minutes. Expected behavior is no source switch for a
+  normal seek, same-language recovery after a clustered rebuffer, preserved
+  position, and an actionable message if all admitted edges fail.
+
+### Risk register
+
+| Risk | Detection | Containment | Recovery class |
+| --- | --- | --- | --- |
+| Anime HLS edge repeatedly rebuffers but still advances | Three post-READY `BUFFERING` transitions in 45 seconds, excluding intentional seeks | Switch through the existing same-language admitted-edge callback and preserve position | RESTART |
+| All same-language edges are unhealthy | Existing bounded recovery attempts are exhausted or every candidate fails probing | Show the provider/player reason and keep Retry, Change source, and Back focusable | REBUILD |
+| Provider publishes only one high-bitrate rendition | Route probe succeeds but the TV still buffers on sustained playback | Do not pretend failover changes bitrate; add an approved adaptive/lower-bitrate provider route separately | REBUILD |

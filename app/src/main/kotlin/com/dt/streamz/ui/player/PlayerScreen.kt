@@ -100,6 +100,11 @@ private const val BUFFER_PROGRESS_STEP_MS = 500L
 private const val HEALTHY_BUFFER_AHEAD_MS = 10_000L
 private const val MIN_BUFFER_FOR_GROWTH_WAIT_MS = 3_000L
 private const val BUFFER_GROWTH_GRACE_MS = 8_000L
+/** Three post-start buffering transitions in this window indicate a bad edge. */
+private const val REBUFFER_BURST_WINDOW_MS = 45_000L
+private const val REBUFFER_BURST_LIMIT = 3
+/** Do not count buffering caused by an intentional seek as route failure. */
+private const val SEEK_REBUFFER_SUPPRESS_MS = 1_500L
 
 /**
  * Media3 1.5 moved subtitle parsing into extraction by default. External
@@ -240,6 +245,9 @@ fun PlayerScreen(
     // video, which keeps its DASH manifest regardless).
     val effectiveAudioManifest = if (audioOverrideUrl == null) audioDashManifest else null
     var resumeAtMs by remember(url) { mutableStateOf(startPositionMs) }
+    val rebufferTracker = remember(url, effectiveAudioUrl, retryNonce) {
+        PlaybackRebufferTracker(windowMs = REBUFFER_BURST_WINDOW_MS)
+    }
 
     // Player is hoisted out of the AndroidView factory so the progress
     // ticker + dispose handler below can read currentPosition off it. The
@@ -258,6 +266,8 @@ fun PlayerScreen(
     }
     val player = remember(url, effectiveAudioUrl, retryNonce) {
         val createdAtMs = SystemClock.elapsedRealtime()
+        var reachedReadyForRebuffer = false
+        var suppressRebufferUntilMs = 0L
         // Deep buffers (VOD): fixed-bitrate and HLS routes can briefly lose
         // throughput on a TV box, so keep a real cushion before and after a
         // rebuffer. This cannot make Wi-Fi faster; it gives the player time to
@@ -329,6 +339,10 @@ fun PlayerScreen(
                         newPosition: Player.PositionInfo,
                         reason: Int,
                     ) {
+                        if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                            suppressRebufferUntilMs =
+                                SystemClock.elapsedRealtime() + SEEK_REBUFFER_SUPPRESS_MS
+                        }
                         val deltaMs = newPosition.positionMs - oldPosition.positionMs
                         // Natural HLS progression does not generate a position
                         // discontinuity. Record every explicit jump so a box
@@ -395,6 +409,23 @@ fun PlayerScreen(
                     // episode / live (the host guards on episode context).
                     override fun onPlaybackStateChanged(state: Int) {
                         updateLiveDvrState(exoPlayer)
+                        val now = SystemClock.elapsedRealtime()
+                        if (state == Player.STATE_READY) {
+                            reachedReadyForRebuffer = true
+                        } else if (
+                            state == Player.STATE_BUFFERING &&
+                            reachedReadyForRebuffer &&
+                            exoPlayer.playWhenReady &&
+                            now >= suppressRebufferUntilMs
+                        ) {
+                            rebufferTracker.record(now)
+                            DebugLog.w(
+                                "DtPlayer",
+                                "rebuffer event count=${rebufferTracker.recentCount(now)} " +
+                                    "pos=${exoPlayer.currentPosition.coerceAtLeast(0L)} " +
+                                    "buffered=${exoPlayer.bufferedPosition.coerceAtLeast(0L)}",
+                            )
+                        }
                         DebugLog.i(
                             "DtPlayer",
                             "state=${playbackStateName(state)} loading=${exoPlayer.isLoading} " +
@@ -508,6 +539,36 @@ fun PlayerScreen(
             }
 
             val timeoutMs = if (live) LIVE_STALL_TIMEOUT_MS else VOD_STALL_TIMEOUT_MS
+
+            // A route can keep advancing while still rebuffering often enough
+            // to be visibly broken. The long non-progress watchdog cannot see
+            // that pattern because every brief recovery resets lastProgressAt.
+            // Switch only after READY, ignore intentional seeks, and keep the
+            // existing route-level attempt/fallback budget in charge.
+            val rebufferBurst = !live &&
+                rebufferTracker.recentCount(now) >= REBUFFER_BURST_LIMIT
+            if (rebufferBurst) {
+                val resumePosition = position
+                if (resumePosition > 0L) {
+                    val duration = player.duration
+                    onProgressCb(resumePosition, if (duration > 0L) duration else 0L)
+                }
+                val fallback = onPlaybackErrorCb
+                if (fallback != null) {
+                    recoveryNotice = "Stream is repeatedly buffering — switching source…"
+                    DebugLog.w(
+                        "DtPlayer",
+                        "rebuffer burst count=${rebufferTracker.recentCount(now)} " +
+                            "position=$resumePosition buffered=$bufferedPosition",
+                    )
+                    fallback(resumePosition)
+                } else {
+                    playbackError =
+                        "This source repeatedly rebuffered. Try Retry or Change source."
+                }
+                break
+            }
+
             if (now - lastProgressAt < timeoutMs) continue
 
             val resumePosition = position
@@ -546,6 +607,7 @@ fun PlayerScreen(
                         // For a genuinely empty/expired buffer, re-prepare the
                         // existing source. Media3 1.5 does not expose a public
                         // retry() method; prepare() is the supported path.
+                        rebufferTracker.clear()
                         player.prepare()
                         if (live) player.seekToDefaultPosition() else player.seekTo(resumePosition)
                     }
