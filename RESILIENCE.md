@@ -1193,3 +1193,23 @@ chat was the only Twitch-specific surface reducing that video area.
 | HLS segment/decoder or box-specific playback failure | Media3 error code remains visible in the native overlay | Retry, Change source when supplied, Back; keep focus released to Compose | RESTART |
 | Chat column makes live video too narrow | Explicit Fullscreen video action in the D-pad options panel | Hide chat without leaving the player | HOT |
 | Provider-side ad stitching or stream policy changes | HLS/Media3 behavior differs from the manifest canary | Do not promise absolute ad-free playback; treat provider behavior as external | REBUILD |
+
+### v0.4.121 release evidence
+
+- Released: commit `c6aa023`, tag `v0.4.121`, and GitHub Actions run
+  `49202788482` completed successfully.
+- Published release: https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.121
+  is non-draft and non-prerelease. Its `dt-streamz.apk` asset is uploaded at
+  13,212,868 bytes with GitHub's reported SHA-256
+  `dfc2f2987711e27b3d39bfb2a288eebbacdab613662c9148d1ce1f6999d4598a`.
+- The local release candidate was checked as package `com.dt.streamz`,
+  versionCode 135, versionName 0.4.121, with local SHA-256
+  `6CA2996A83F8BE8BEC4A93EC4502482B87A353BA502222ED0A01F04B7958D75F`.
+  The hosted asset has the same size; a byte-for-byte local download check
+  could not complete because this PC's C: drive ran out of space. No user
+  files were deleted to force the check.
+- Emulator acceptance remains open: the API-30 `Television_1080p` AVD still
+  reports insufficient disk space, so no emulator install/controller smoke
+  proof exists for this release. Physical VSeeBox verification is still owed
+  for Twitch search keyboard focus, archive scrolling, VOD resume/seek, live
+  chat/fullscreen, and player error-button focus.
