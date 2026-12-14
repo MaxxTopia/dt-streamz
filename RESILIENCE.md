@@ -1232,9 +1232,10 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
   selects an already-admitted backup with the same English/Japanese audio mode,
   keeps the current position, and remains subject to the existing bounded
   recovery attempts. No untested mirror and no unlimited retry loop were added.
-- If no same-language candidate exists, recovery makes one bounded fresh
-  provider request in the same audio mode rather than silently switching Dub to
-  Sub or vice versa. If that also fails, the player retains the exact safe
+- If no same-language candidate exists, recovery makes bounded fresh provider
+  requests on its limited recovery attempts, still in the same audio mode,
+  rather than silently switching Dub to Sub or vice versa. If those also fail,
+  the player retains the exact safe
   reason, offers Retry and Back, and exposes Change source when another manual
   source choice exists.
 - If no route callback exists, the player now exposes a direct repeated-buffer
