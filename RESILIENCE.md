@@ -1135,3 +1135,61 @@ VOD-buffer safeguards remain in place for those paths.
   minutes from fresh start and resume, a held RIGHT/LEFT seek, English audio,
   Japanese subtitles, intro behavior, and Retry/Change source/Back focus. A
   clean emulator soak does not prove provider or box-specific segment timing.
+
+## 2026-12-13 Twitch tab reliability checkpoint (v0.4.121 candidate)
+
+The Twitch tab already had the core browse and playback path, but two failure
+classes were being hidden: a search/archive timeout or changed GraphQL response
+looked exactly like a valid empty result, and a long TV page could leave archive
+cards or their controls below the clipped viewport. The native player already
+provided VOD resume, real HLS seeking, and a full-screen video surface; live
+chat was the only Twitch-specific surface reducing that video area.
+
+### Changes in this candidate
+
+- Added typed Twitch success/failure results for channel search, archive pages,
+  live/VOD playback-token resolution, HTTP status, network timeout, GraphQL
+  error, and response-schema failure. The UI now shows the exact safe reason
+  and a D-pad reachable Retry action instead of silently saying "no channels"
+  or "no broadcasts".
+- Added a bounded 10-second catalog request budget and 12-second playback route
+  budget. Cancellation is rethrown so leaving the screen does not leave a
+  background request mutating old UI state.
+- Made the Twitch tab vertically scrollable, gives the search action an initial
+  focus target, and increased VOD card height/ellipsized titles so Resume,
+  title, date, and duration remain visible on the bottom row.
+- Added a live-player options action to switch between the chat layout and
+  full-width video. VODs continue to use the full native player without the
+  live chat panel. The direct native route avoids a web iframe ad layer, but
+  server-side ads or stitched HLS content remain provider-controlled.
+- Live chat now exposes Connecting, Connected/no messages, Reconnecting, and
+  Disconnected states. An empty chat column is no longer ambiguous during an
+  IRC reconnect.
+
+### Verification and handoff
+
+- Verified before release work: `:app:compileDebugKotlin`,
+  `:app:testDebugUnitTest`, and `:app:lintDebug` passed after the Twitch
+  changes. The candidate version is 0.4.121/versionCode 135.
+- Host read-only canaries on 2026-12-13 returned HTTP 200 with data for Twitch
+  live-status, channel search, archive pagination, a playback token, and a VOD
+  Usher manifest. Token values were not recorded. This proves the current
+  upstream route responds from this development PC, not that every channel or
+  VSeeBox network will remain healthy.
+- Emulator install and TV-controller smoke are still required for this
+  candidate. Physical VSeeBox testing remains the release-quality gate for
+  search keyboard focus, archive scrolling, opening a VOD, resume, held
+  LEFT/RIGHT seek, live chat/fullscreen toggle, and player error buttons.
+  The API-30 `Television_1080p` AVD could not start on this PC because the
+  emulator reported insufficient disk space; no files were deleted to force
+  the check.
+
+### Risk register
+
+| Risk | Detection | Containment | Recovery class |
+| --- | --- | --- | --- |
+| Twitch private GraphQL operation or persisted playback hash changes | Typed GraphQL/schema failure and adapter logs | Show exact provider error with Retry; ship a reviewed adapter update | REBUILD |
+| Twitch HTTP 429 or transient 5xx/network outage | HTTP/network-specific user message | Bounded request budget and user retry; do not retry forever | RESTART |
+| HLS segment/decoder or box-specific playback failure | Media3 error code remains visible in the native overlay | Retry, Change source when supplied, Back; keep focus released to Compose | RESTART |
+| Chat column makes live video too narrow | Explicit Fullscreen video action in the D-pad options panel | Hide chat without leaving the player | HOT |
+| Provider-side ad stitching or stream policy changes | HLS/Media3 behavior differs from the manifest canary | Do not promise absolute ad-free playback; treat provider behavior as external | REBUILD |

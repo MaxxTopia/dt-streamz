@@ -34,6 +34,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.dt.streamz.twitch.ChatMessage
+import com.dt.streamz.twitch.ChatStatus
 import com.dt.streamz.twitch.TwitchChat
 
 /**
@@ -54,6 +55,7 @@ fun TwitchChatOverlay(
     }
 
     val messages by chat.messages.collectAsState()
+    val chatStatus by chat.status.collectAsState()
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -84,9 +86,27 @@ fun TwitchChatOverlay(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(messages) { msg -> ChatRow(msg) }
+            if (messages.isEmpty()) {
+                item {
+                    Text(
+                        text = chatStatusLabel(chatStatus),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
+            } else {
+                items(messages) { msg -> ChatRow(msg) }
+            }
         }
     }
+}
+
+private fun chatStatusLabel(status: ChatStatus): String = when (status) {
+    ChatStatus.CONNECTING -> "Connecting to chat…"
+    ChatStatus.CONNECTED -> "No messages yet"
+    ChatStatus.RECONNECTING -> "Chat disconnected — reconnecting…"
+    ChatStatus.DISCONNECTED -> "Chat is closed"
 }
 
 @Composable

@@ -833,6 +833,16 @@ fun PlayerScreen(
                             speedIdx = (speedIdx + 1) % SPEEDS.size
                         }
                     }
+                    if (twitchChannel != null) {
+                        add { m ->
+                            PlayerChip(
+                                if (chatOpen) "Fullscreen video" else "Show live chat",
+                                modifier = m,
+                            ) {
+                                chatOpen = !chatOpen
+                            }
+                        }
+                    }
                     if (showNextButton) {
                         add { m -> PlayerChip("Next Episode ▶|", modifier = m, onClick = onNext) }
                         add { m -> PlayerChip("⏮ Prev", modifier = m, onClick = onPrev) }

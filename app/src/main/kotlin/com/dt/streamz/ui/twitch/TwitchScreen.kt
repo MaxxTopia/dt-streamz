@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
@@ -20,9 +22,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -32,13 +37,17 @@ import com.dt.streamz.ui.onMenuKeyUp
 import com.dt.streamz.ui.pointerClickable
 import com.dt.streamz.twitch.TwitchStreamResolver
 import com.dt.streamz.twitch.TwitchChannel
+import com.dt.streamz.twitch.TwitchResult
 import com.dt.streamz.twitch.TwitchVod
 import com.dt.streamz.data.ProgressMath
 import com.dt.streamz.ui.components.PosterImage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 @Composable
 fun TwitchScreen(
@@ -61,15 +70,23 @@ fun TwitchScreen(
     var searchNonce by remember { mutableStateOf(0) }
     var searchResults by remember { mutableStateOf<List<TwitchChannel>?>(null) }
     var searchLoading by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
     var selectedChannel by remember { mutableStateOf<TwitchChannel?>(null) }
     var pastBroadcasts by remember { mutableStateOf<List<TwitchVod>?>(null) }
     var pastCursor by remember { mutableStateOf<String?>(null) }
     var pastHasMore by remember { mutableStateOf(false) }
     var pastLoading by remember { mutableStateOf(false) }
+    var pastError by remember { mutableStateOf<String?>(null) }
     var pastRefreshNonce by remember { mutableStateOf(0) }
     var archiveFilter by remember { mutableStateOf("") }
     var showArchiveFilterDialog by remember { mutableStateOf(false) }
     val resolver = remember { TwitchStreamResolver() }
+    val searchButtonFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(100)
+        runCatching { searchButtonFocus.requestFocus() }
+    }
 
     // Probe on entry, on explicit refresh, and once a minute while this tab is
     // visible. Uses GQL user.stream (null = offline); the PAT endpoint issues
@@ -102,14 +119,16 @@ fun TwitchScreen(
         if (searchQuery.isBlank()) {
             searchResults = null
             searchLoading = false
+            searchError = null
             return@LaunchedEffect
         }
         searchLoading = true
-        searchResults = runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(10_000) {
-                resolver.searchChannels(searchQuery)
-            } ?: emptyList()
-        }.getOrDefault(emptyList())
+        searchResults = null
+        searchError = null
+        when (val result = loadTwitchResult { resolver.searchChannelsResult(searchQuery) }) {
+            is TwitchResult.Success -> searchResults = result.value
+            is TwitchResult.Failure -> searchError = result.reason
+        }
         searchLoading = false
     }
 
@@ -119,21 +138,25 @@ fun TwitchScreen(
             pastCursor = null
             pastHasMore = false
             pastLoading = false
+            pastError = null
             return@LaunchedEffect
         }
         pastLoading = true
         pastCursor = null
         pastHasMore = false
-        val page = runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(10_000) {
-                resolver.pastBroadcasts(channel.login)
+        pastBroadcasts = null
+        pastError = null
+        when (val result = loadTwitchResult { resolver.pastBroadcastsResult(channel.login) }) {
+            is TwitchResult.Success -> {
+                val page = result.value
+                pastBroadcasts = page.vods
+                pastCursor = page.endCursor
+                // Twitch can report hasNextPage without an end cursor on the public
+                // web query. Do not render a button that would simply reload page one.
+                pastHasMore = page.hasNextPage && page.endCursor != null
             }
-        }.getOrNull()
-        pastBroadcasts = page?.vods.orEmpty()
-        pastCursor = page?.endCursor
-        // Twitch can report hasNextPage without an end cursor on the public
-        // web query. Do not render a button that would simply reload page one.
-        pastHasMore = page?.hasNextPage == true && page.endCursor != null
+            is TwitchResult.Failure -> pastError = result.reason
+        }
         pastLoading = false
     }
 
@@ -143,15 +166,17 @@ fun TwitchScreen(
         if (pastLoading || !pastHasMore) return
         scope.launch {
             pastLoading = true
-            val page = runCatching {
-                kotlinx.coroutines.withTimeoutOrNull(10_000) {
-                    resolver.pastBroadcasts(channel.login, cursor = cursor)
+            pastError = null
+            when (val result = loadTwitchResult {
+                resolver.pastBroadcastsResult(channel.login, cursor = cursor)
+            }) {
+                is TwitchResult.Success -> {
+                    val page = result.value
+                    pastBroadcasts = (pastBroadcasts.orEmpty() + page.vods).distinctBy { it.id }
+                    pastCursor = page.endCursor
+                    pastHasMore = page.hasNextPage && page.endCursor != null
                 }
-            }.getOrNull()
-            if (page != null) {
-                pastBroadcasts = (pastBroadcasts.orEmpty() + page.vods).distinctBy { it.id }
-                pastCursor = page.endCursor
-                pastHasMore = page.hasNextPage && page.endCursor != null
+                is TwitchResult.Failure -> pastError = result.reason
             }
             pastLoading = false
         }
@@ -162,7 +187,10 @@ fun TwitchScreen(
     )
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 18.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 28.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -183,6 +211,7 @@ fun TwitchScreen(
             RefreshButton(
                 label = "Search channels",
                 enabled = true,
+                modifier = Modifier.focusRequester(searchButtonFocus),
                 onClick = { showSearchDialog = true },
             )
         }
@@ -227,7 +256,12 @@ fun TwitchScreen(
                 color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
             )
             val found = searchResults
-            if (!searchLoading && found != null && found.isEmpty()) {
+            if (!searchLoading && searchError != null) {
+                TwitchErrorRow(
+                    reason = searchError!!,
+                    onRetry = { searchNonce++ },
+                )
+            } else if (!searchLoading && found != null && found.isEmpty()) {
                 Text(
                     text = "No channels found. Try a login or part of a display name.",
                     style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
@@ -296,6 +330,11 @@ fun TwitchScreen(
                     text = "Loading recent broadcasts…",
                     style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
                     color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
+                )
+            } else if (pastError != null) {
+                TwitchErrorRow(
+                    reason = pastError!!,
+                    onRetry = { if (!pastLoading) pastRefreshNonce++ },
                 )
             } else if (vods != null && vods.isEmpty()) {
                 Text(
@@ -388,9 +427,48 @@ fun TwitchScreen(
     }
 }
 
+private suspend fun <T> loadTwitchResult(
+    action: suspend () -> TwitchResult<T>,
+): TwitchResult<T> = try {
+    withTimeout(10_000) { action() }
+} catch (_: TimeoutCancellationException) {
+    TwitchResult.Failure("Twitch request timed out. Check the network and try again.")
+} catch (error: CancellationException) {
+    throw error
+} catch (error: Throwable) {
+    TwitchResult.Failure(
+        "Twitch request failed: ${error.message ?: "unknown error"}.",
+    )
+}
+
 @Composable
 private fun Text(text: String, style: androidx.compose.ui.text.TextStyle, color: Color) {
     androidx.tv.material3.Text(text = text, style = style, color = color)
+}
+
+@Composable
+private fun TwitchErrorRow(
+    reason: String,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        androidx.tv.material3.Text(
+            text = "Twitch could not complete that request",
+            style = androidx.tv.material3.MaterialTheme.typography.titleSmall,
+            color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground,
+        )
+        androidx.tv.material3.Text(
+            text = reason,
+            style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
+            color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        RefreshButton(label = "Retry", enabled = true, onClick = onRetry)
+    }
 }
 
 @Composable
@@ -548,7 +626,7 @@ private fun BroadcastCard(
         onClick = onClick,
         modifier = Modifier
             .width(250.dp)
-            .height(166.dp)
+            .height(188.dp)
             .onFocusChanged { focused = it.isFocused }
             .pointerClickable(onClick),
         colors = ClickableSurfaceDefaults.colors(
@@ -578,6 +656,7 @@ private fun BroadcastCard(
                     text = broadcast.title,
                     style = mt.typography.labelMedium,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     color = if (focused) mt.colorScheme.onPrimary else mt.colorScheme.onSurface,
                 )
                 androidx.tv.material3.Text(
@@ -614,6 +693,7 @@ private fun formatVodPosition(positionMs: Long): String {
 private fun RefreshButton(
     label: String,
     enabled: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -621,7 +701,7 @@ private fun RefreshButton(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier
+        modifier = modifier
             .onFocusChanged { focused = it.isFocused }
             .pointerClickable { if (enabled) onClick() },
         colors = ClickableSurfaceDefaults.colors(

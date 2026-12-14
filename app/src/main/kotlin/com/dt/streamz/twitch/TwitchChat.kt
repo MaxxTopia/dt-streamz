@@ -39,15 +39,19 @@ class TwitchChat(private val channel: String) {
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
+    private val _status = MutableStateFlow(ChatStatus.DISCONNECTED)
+    val status: StateFlow<ChatStatus> = _status.asStateFlow()
 
     fun start() {
         if (job?.isActive == true) return
+        _status.value = ChatStatus.CONNECTING
         job = scope.launch { run() }
     }
 
     fun stop() {
         job?.cancel()
         job = null
+        _status.value = ChatStatus.DISCONNECTED
         // Closing the socket unblocks the blocking readLine() so the
         // coroutine actually winds down instead of dangling until the
         // server next sends a line.
@@ -67,10 +71,12 @@ class TwitchChat(private val channel: String) {
         var backoffMs = 1_000L
         while (currentCoroutineContext().isActive) {
             val startedAt = System.currentTimeMillis()
+            _status.value = ChatStatus.CONNECTING
             connectOnce(channelLc)
             if (!currentCoroutineContext().isActive) break
             val lasted = System.currentTimeMillis() - startedAt
             backoffMs = if (lasted > 20_000L) 1_000L else (backoffMs * 2).coerceAtMost(30_000L)
+            _status.value = ChatStatus.RECONNECTING
             Log.i(TAG, "chat dropped after ${lasted}ms; reconnecting in ${backoffMs}ms")
             delay(backoffMs)
         }
@@ -83,6 +89,7 @@ class TwitchChat(private val channel: String) {
         runCatching {
             val socket = SSLSocketFactory.getDefault().createSocket(HOST, PORT)
             activeSocket = socket
+            _status.value = ChatStatus.CONNECTED
             socket.use {
                 val out = PrintWriter(OutputStreamWriter(it.getOutputStream(), Charsets.UTF_8), true)
                 val `in` = BufferedReader(InputStreamReader(it.getInputStream(), Charsets.UTF_8))
@@ -128,3 +135,10 @@ class TwitchChat(private val channel: String) {
 }
 
 data class ChatMessage(val user: String, val text: String)
+
+enum class ChatStatus {
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING,
+    DISCONNECTED,
+}

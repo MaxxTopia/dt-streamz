@@ -72,6 +72,7 @@ import com.dt.streamz.ui.search.SearchScreen
 import com.dt.streamz.ui.settings.SettingsScreen
 import com.dt.streamz.ui.sourcepicker.SourcePickerScreen
 import com.dt.streamz.twitch.TwitchStreamResolver
+import com.dt.streamz.twitch.TwitchResult
 import com.dt.streamz.twitch.TwitchVod
 import com.dt.streamz.ui.twitch.TwitchScreen
 import com.dt.streamz.ui.webplayer.WebPlayerScreen
@@ -83,6 +84,20 @@ import kotlinx.coroutines.launch
 
 private const val MAX_ANIME_PLAYBACK_RECOVERY_ATTEMPTS = 2
 private const val ANIME_PLAYBACK_RECOVERY_BACKOFF_MS = 1_200L
+
+private suspend fun <T> twitchPlaybackRequest(
+    action: suspend () -> TwitchResult<T>,
+): TwitchResult<T> = try {
+    kotlinx.coroutines.withTimeout(12_000) { action() }
+} catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+    TwitchResult.Failure("Twitch playback request timed out after 12 seconds.")
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (error: Throwable) {
+    TwitchResult.Failure(
+        "Twitch playback request failed: ${error.message ?: "unknown error"}.",
+    )
+}
 
 private enum class Section(val label: String) {
     Home("Home"),
@@ -493,63 +508,60 @@ fun DtApp() {
                     // snap unmounting TwitchScreen mid-flight.
                     Log.i(TAG, "onOpenTwitchChannel($channel)")
                     scope.launch {
-                        val url = runCatching { twitchResolver.resolveHls(channel) }
-                            .onFailure { Log.w(TAG, "resolveHls($channel) threw", it) }
-                            .getOrNull()
-                        if (url == null) {
-                            Toast.makeText(
+                        when (val result = twitchPlaybackRequest {
+                            twitchResolver.resolveHlsResult(channel)
+                        }) {
+                            is TwitchResult.Failure -> Toast.makeText(
                                 ctx,
-                                "$channel is offline or Twitch refused the token",
-                                Toast.LENGTH_SHORT,
+                                "$channel: ${result.reason}",
+                                Toast.LENGTH_LONG,
                             ).show()
-                        } else {
-                            Log.i(TAG, "route -> Player(twitch=$channel, urlLen=${url.length})")
-                            push(
-                                Route.Player(
-                                    url = url,
-                                    title = "twitch.tv/$channel",
-                                    twitchChannel = channel,
-                                    kind = StreamKind.Hls,
-                                ),
-                            )
+                            is TwitchResult.Success -> {
+                                val url = result.value
+                                Log.i(TAG, "route -> Player(twitch=$channel, urlLen=${url.length})")
+                                push(
+                                    Route.Player(
+                                        url = url,
+                                        title = "twitch.tv/$channel",
+                                        twitchChannel = channel,
+                                        kind = StreamKind.Hls,
+                                    ),
+                                )
+                            }
                         }
                     }
                 },
                 onOpenTwitchBroadcast = { channel, broadcast ->
                     Log.i(TAG, "onOpenTwitchBroadcast($channel, ${broadcast.id})")
                     scope.launch {
-                        val url = runCatching {
-                            kotlinx.coroutines.withTimeoutOrNull(12_000) {
-                                twitchResolver.resolveVodHls(channel, broadcast.id)
-                            }
-                        }.onFailure {
-                            Log.w(TAG, "resolveVodHls($channel, ${broadcast.id}) threw", it)
-                        }.getOrNull()
-                        if (url == null) {
-                            Toast.makeText(
+                        when (val result = twitchPlaybackRequest {
+                            twitchResolver.resolveVodHlsResult(channel, broadcast.id)
+                        }) {
+                            is TwitchResult.Failure -> Toast.makeText(
                                 ctx,
-                                "Twitch could not open that past broadcast",
-                                Toast.LENGTH_SHORT,
+                                "${broadcast.title}: ${result.reason}",
+                                Toast.LENGTH_LONG,
                             ).show()
-                        } else {
-                            val resumeMs = ProgressMath.resumePosition(
-                                app.twitchVodProgress.resumePosition(broadcast.id),
-                                broadcast.lengthSeconds * 1000L,
-                            )
-                            push(
-                                Route.Player(
-                                    url = url,
-                                    title = "$channel · ${broadcast.title}",
-                                    providerId = "twitch-vod",
-                                    titleId = broadcast.id,
-                                    episodeId = "vod",
-                                    startPositionMs = resumeMs,
-                                    kind = StreamKind.Hls,
-                                    // VODs are intentionally not tagged as live:
-                                    // no live buffer tuning and no live chat pane.
-                                    isLive = false,
-                                ),
-                            )
+                            is TwitchResult.Success -> {
+                                val resumeMs = ProgressMath.resumePosition(
+                                    app.twitchVodProgress.resumePosition(broadcast.id),
+                                    broadcast.lengthSeconds * 1000L,
+                                )
+                                push(
+                                    Route.Player(
+                                        url = result.value,
+                                        title = "$channel · ${broadcast.title}",
+                                        providerId = "twitch-vod",
+                                        titleId = broadcast.id,
+                                        episodeId = "vod",
+                                        startPositionMs = resumeMs,
+                                        kind = StreamKind.Hls,
+                                        // VODs are intentionally not tagged as live:
+                                        // no live buffer tuning and no live chat pane.
+                                        isLive = false,
+                                    ),
+                                )
+                            }
                         }
                     }
                 },

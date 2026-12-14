@@ -21,3 +21,19 @@ data class TwitchVodPage(
     val endCursor: String? = null,
     val hasNextPage: Boolean = false,
 )
+
+/**
+ * A typed result for Twitch's network-backed surfaces.
+ *
+ * Empty search/archive lists are valid Twitch data, not a safe representation
+ * of a timeout, HTTP error, or a changed upstream response. Keeping failures
+ * explicit lets the TV UI explain what happened and offer a real retry.
+ */
+sealed interface TwitchResult<out T> {
+    data class Success<T>(val value: T) : TwitchResult<T>
+
+    data class Failure(
+        val reason: String,
+        val retryable: Boolean = true,
+    ) : TwitchResult<Nothing>
+}

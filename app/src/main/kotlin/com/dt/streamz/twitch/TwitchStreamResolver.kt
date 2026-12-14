@@ -18,161 +18,264 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.net.URLEncoder
 
 /**
- * Resolves a Twitch channel name to a playable HLS manifest URL using the
- * Twire pattern: fetch PlaybackAccessToken via GQL with the same persisted
- * query Twitch's web player uses, then compose the Usher URL by hand. No
- * Twitch player JS executes, so server-side ad-stitching paths that check
- * for the web player fingerprint don't fire — result is ad-free or very
- * close to it in most channels most of the time.
+ * Resolves Twitch channels and archives to native HLS.
  *
- * Gracefully returns null on any error (offline channel, network blip,
- * Twitch-side persisted-query rotation, etc.) so the caller can toast.
+ * The app deliberately does not use Twitch's web player iframe: the native
+ * Media3 route gives the TV remote real seeking, resume, and controller focus.
+ * That avoids a second web-player ad layer, but Twitch still controls what is
+ * present in the HLS stream itself and can change or stitch server-side ads.
+ *
+ * Twitch's public web catalog currently uses persisted GraphQL queries here.
+ * Every network operation therefore returns a typed failure as well as a
+ * value. An empty list means "Twitch returned no items"; it never means that
+ * a timeout or provider error was silently converted into an empty screen.
  */
 class TwitchStreamResolver(
     private val json: Json = Http.json,
 ) {
 
-    suspend fun resolveHls(channel: String): String? = withContext(Dispatchers.IO) {
-        val normalized = channel.trim().lowercase().ifEmpty { return@withContext null }
+    /** Compatibility wrapper for callers that only need a URL. */
+    suspend fun resolveHls(channel: String): String? =
+        when (val result = resolveHlsResult(channel)) {
+            is TwitchResult.Success -> result.value
+            is TwitchResult.Failure -> {
+                Log.w(TAG, "resolveHls($channel): ${result.reason}")
+                null
+            }
+        }
 
-        val token = fetchPlaybackToken(normalized, isLive = true, vodId = "")
-            ?: return@withContext null
-        "${TwitchConfig.USHER_BASE}/$normalized.m3u8".toHttpUrl().newBuilder()
-            .addQueryParameter("client_id", TwitchConfig.CLIENT_ID)
-            .addQueryParameter("token", token.value)
-            .addQueryParameter("sig", token.signature)
-            .addQueryParameter("allow_source", "true")
-            .addQueryParameter("allow_audio_only", "true")
-            .addQueryParameter("allow_spectre", "false")
-            .addQueryParameter("fast_bread", "true")
-            .addQueryParameter("player_backend", "mediaplayer")
-            .addQueryParameter("playlist_include_framerate", "true")
-            .addQueryParameter("supported_codecs", "avc1")
-            .addQueryParameter("p", (Math.random() * 9_999_999).toInt().toString())
-            .build()
-            .toString()
-
-            .also { Log.i(TAG, "resolved $normalized -> usher manifest") }
-    }
-
-    /** Resolve one archived broadcast to the same native HLS player as live TV. */
-    suspend fun resolveVodHls(channel: String, vodId: String): String? =
+    /** Resolve one live channel and preserve the exact upstream failure. */
+    suspend fun resolveHlsResult(channel: String): TwitchResult<String> =
         withContext(Dispatchers.IO) {
-            val normalized = channel.trim().lowercase().ifEmpty { return@withContext null }
-            val normalizedVodId = vodId.trim().ifEmpty { return@withContext null }
-            val token = fetchPlaybackToken(normalized, isLive = false, vodId = normalizedVodId)
-                ?: return@withContext null
-            "${TwitchConfig.USHER_VOD_BASE}/$normalizedVodId.m3u8".toHttpUrl().newBuilder()
-                .addQueryParameter("nauth", token.value)
-                .addQueryParameter("nauthsig", token.signature)
-                .addQueryParameter("allow_source", "true")
-                .addQueryParameter("allow_audio_only", "true")
-                .addQueryParameter("fast_bread", "true")
-                .addQueryParameter("player_backend", "mediaplayer")
-                .addQueryParameter("playlist_include_framerate", "true")
-                .addQueryParameter("p", (Math.random() * 9_999_999).toInt().toString())
-                .build()
-                .toString()
-                .also { Log.i(TAG, "resolved VOD $normalizedVodId for $normalized") }
+            val normalized = channel.trim().lowercase()
+            if (normalized.isBlank()) {
+                return@withContext TwitchResult.Failure(
+                    reason = "Enter a Twitch channel name.",
+                    retryable = false,
+                )
+            }
+
+            when (val tokenResult = fetchPlaybackToken(normalized, isLive = true, vodId = "")) {
+                is TwitchResult.Failure -> tokenResult
+                is TwitchResult.Success -> TwitchResult.Success(
+                    "${TwitchConfig.USHER_BASE}/$normalized.m3u8".toHttpUrl().newBuilder()
+                        .addQueryParameter("client_id", TwitchConfig.CLIENT_ID)
+                        .addQueryParameter("token", tokenResult.value.value)
+                        .addQueryParameter("sig", tokenResult.value.signature)
+                        .addQueryParameter("allow_source", "true")
+                        .addQueryParameter("allow_audio_only", "true")
+                        .addQueryParameter("allow_spectre", "false")
+                        .addQueryParameter("fast_bread", "true")
+                        .addQueryParameter("player_backend", "mediaplayer")
+                        .addQueryParameter("playlist_include_framerate", "true")
+                        .addQueryParameter("supported_codecs", "avc1")
+                        .addQueryParameter("p", cacheBuster())
+                        .build()
+                        .toString()
+                        .also { Log.i(TAG, "resolved $normalized -> usher manifest") },
+                )
+            }
+        }
+
+    /** Compatibility wrapper for callers that only need a VOD URL. */
+    suspend fun resolveVodHls(channel: String, vodId: String): String? =
+        when (val result = resolveVodHlsResult(channel, vodId)) {
+            is TwitchResult.Success -> result.value
+            is TwitchResult.Failure -> {
+                Log.w(TAG, "resolveVodHls($channel, $vodId): ${result.reason}")
+                null
+            }
+        }
+
+    /** Resolve an archived broadcast to the same native HLS player as live TV. */
+    suspend fun resolveVodHlsResult(channel: String, vodId: String): TwitchResult<String> =
+        withContext(Dispatchers.IO) {
+            val normalized = channel.trim().lowercase()
+            val normalizedVodId = vodId.trim()
+            if (normalized.isBlank() || normalizedVodId.isBlank()) {
+                return@withContext TwitchResult.Failure(
+                    reason = "That Twitch broadcast is missing its channel or VOD id.",
+                    retryable = false,
+                )
+            }
+
+            when (val tokenResult = fetchPlaybackToken(normalized, isLive = false, vodId = normalizedVodId)) {
+                is TwitchResult.Failure -> tokenResult
+                is TwitchResult.Success -> TwitchResult.Success(
+                    "${TwitchConfig.USHER_VOD_BASE}/$normalizedVodId.m3u8".toHttpUrl().newBuilder()
+                        .addQueryParameter("nauth", tokenResult.value.value)
+                        .addQueryParameter("nauthsig", tokenResult.value.signature)
+                        .addQueryParameter("allow_source", "true")
+                        .addQueryParameter("allow_audio_only", "true")
+                        .addQueryParameter("fast_bread", "true")
+                        .addQueryParameter("player_backend", "mediaplayer")
+                        .addQueryParameter("playlist_include_framerate", "true")
+                        .addQueryParameter("p", cacheBuster())
+                        .build()
+                        .toString()
+                        .also { Log.i(TAG, "resolved VOD $normalizedVodId for $normalized") },
+                )
+            }
+        }
+
+    /** Compatibility wrapper for the original list-returning API. */
+    suspend fun searchChannels(query: String, limit: Int = 10): List<TwitchChannel> =
+        when (val result = searchChannelsResult(query, limit)) {
+            is TwitchResult.Success -> result.value
+            is TwitchResult.Failure -> {
+                Log.w(TAG, "searchChannels($query): ${result.reason}")
+                emptyList()
+            }
         }
 
     /** Search public Twitch channels by login/display name. */
-    suspend fun searchChannels(query: String, limit: Int = 10): List<TwitchChannel> =
-        withContext(Dispatchers.IO) {
-            val clean = query.trim()
-            if (clean.isBlank()) return@withContext emptyList()
-            val root = postGraphQl(
-                query = SEARCH_QUERY,
-                variables = buildJsonObject {
-                    put("userQuery", JsonPrimitive(clean))
-                    put("platform", JsonPrimitive("web"))
-                },
-            ) ?: return@withContext emptyList()
-            val items = root["data"]?.jsonObject
-                ?.get("searchFor")?.jsonObject
-                ?.get("channels")?.jsonObject
-                ?.get("items") as? JsonArray
-                ?: return@withContext emptyList()
-            items.mapNotNull { element ->
-                val user = element as? JsonObject ?: return@mapNotNull null
-                val login = user.string("login") ?: return@mapNotNull null
-                TwitchChannel(
-                    login = login,
-                    displayName = user.string("displayName") ?: login,
-                    profileImageUrl = user.string("profileImageURL"),
-                )
-            }.distinctBy { it.login.lowercase() }.take(limit.coerceIn(1, 25))
+    suspend fun searchChannelsResult(
+        query: String,
+        limit: Int = 10,
+    ): TwitchResult<List<TwitchChannel>> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isBlank()) {
+            return@withContext TwitchResult.Failure(
+                reason = "Enter a channel name or search term.",
+                retryable = false,
+            )
         }
 
-    /** Fetch a page of saved broadcasts for one public channel. */
+        when (val response = postGraphQl(
+            query = SEARCH_QUERY,
+            variables = buildJsonObject {
+                put("userQuery", JsonPrimitive(clean))
+                put("platform", JsonPrimitive("web"))
+            },
+        )) {
+            is TwitchResult.Failure -> response
+            is TwitchResult.Success -> {
+                val items = response.value["data"]?.jsonObject
+                    ?.get("searchFor")?.jsonObject
+                    ?.get("channels")?.jsonObject
+                    ?.get("items") as? JsonArray
+                    ?: return@withContext unexpectedResponse("channel search")
+                TwitchResult.Success(
+                    items.mapNotNull { element ->
+                        val user = element as? JsonObject ?: return@mapNotNull null
+                        val login = user.string("login") ?: return@mapNotNull null
+                        TwitchChannel(
+                            login = login,
+                            displayName = user.string("displayName") ?: login,
+                            profileImageUrl = user.string("profileImageURL"),
+                        )
+                    }.distinctBy { it.login.lowercase() }.take(limit.coerceIn(1, 25)),
+                )
+            }
+        }
+    }
+
+    /** Compatibility wrapper for the original archive-returning API. */
     suspend fun pastBroadcasts(
         channel: String,
         limit: Int = 12,
         cursor: String? = null,
     ): TwitchVodPage =
-        withContext(Dispatchers.IO) {
-            val login = channel.trim().lowercase()
-            if (login.isBlank()) return@withContext TwitchVodPage(emptyList())
-            val root = postGraphQl(
-                query = PAST_BROADCASTS_QUERY,
-                variables = buildJsonObject {
-                    put("login", JsonPrimitive(login))
-                    put("first", JsonPrimitive(limit.coerceIn(1, 20)))
-                    put("after", cursor?.let(::JsonPrimitive) ?: JsonNull)
-                },
-            ) ?: return@withContext TwitchVodPage(emptyList())
-            val videos = root["data"]?.jsonObject
-                ?.get("user")?.jsonObject
-                ?.get("videos")?.jsonObject
-                ?: return@withContext TwitchVodPage(emptyList())
-            val edges = videos["edges"] as? JsonArray ?: return@withContext TwitchVodPage(emptyList())
-            val vods = edges.mapNotNull { element ->
-                val node = (element as? JsonObject)?.get("node") as? JsonObject
-                    ?: return@mapNotNull null
-                val id = node.string("id") ?: return@mapNotNull null
-                val thumbs = node["thumbnailURLs"] as? JsonArray
-                val thumbnail = thumbs?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                    ?.firstOrNull()
-                    ?.replace("{width}", "320")
-                    ?.replace("{height}", "180")
-                TwitchVod(
-                    id = id,
-                    title = node.string("title") ?: "Past broadcast",
-                    createdAt = node.string("createdAt").orEmpty(),
-                    lengthSeconds = node["lengthSeconds"]?.jsonPrimitive?.intOrNull ?: 0,
-                    thumbnailUrl = thumbnail,
-                )
+        when (val result = pastBroadcastsResult(channel, limit, cursor)) {
+            is TwitchResult.Success -> result.value
+            is TwitchResult.Failure -> {
+                Log.w(TAG, "pastBroadcasts($channel): ${result.reason}")
+                TwitchVodPage(emptyList())
             }
-            val pageInfo = videos["pageInfo"] as? JsonObject
-            TwitchVodPage(
-                vods = vods,
-                endCursor = pageInfo?.string("endCursor"),
-                hasNextPage = pageInfo?.get("hasNextPage")?.jsonPrimitive?.contentOrNull == "true",
+        }
+
+    /** Fetch one page of saved broadcasts for a public channel. */
+    suspend fun pastBroadcastsResult(
+        channel: String,
+        limit: Int = 12,
+        cursor: String? = null,
+    ): TwitchResult<TwitchVodPage> = withContext(Dispatchers.IO) {
+        val login = channel.trim().lowercase()
+        if (login.isBlank()) {
+            return@withContext TwitchResult.Failure(
+                reason = "Select a Twitch channel before loading its archive.",
+                retryable = false,
             )
         }
 
+        when (val response = postGraphQl(
+            query = PAST_BROADCASTS_QUERY,
+            variables = buildJsonObject {
+                put("login", JsonPrimitive(login))
+                put("first", JsonPrimitive(limit.coerceIn(1, 20)))
+                put("after", cursor?.let(::JsonPrimitive) ?: JsonNull)
+            },
+        )) {
+            is TwitchResult.Failure -> response
+            is TwitchResult.Success -> {
+                val videos = response.value["data"]?.jsonObject
+                    ?.get("user")?.jsonObject
+                    ?.get("videos")?.jsonObject
+                    ?: return@withContext TwitchResult.Failure(
+                        reason = "Twitch returned no archive data for @$login.",
+                        retryable = false,
+                    )
+                val edges = videos["edges"] as? JsonArray
+                    ?: return@withContext unexpectedResponse("the @$login archive")
+                val vods = edges.mapNotNull { element ->
+                    val node = (element as? JsonObject)?.get("node") as? JsonObject
+                        ?: return@mapNotNull null
+                    val id = node.string("id") ?: return@mapNotNull null
+                    val thumbs = node["thumbnailURLs"] as? JsonArray
+                    val thumbnail = thumbs?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        ?.firstOrNull()
+                        ?.replace("{width}", "320")
+                        ?.replace("{height}", "180")
+                    TwitchVod(
+                        id = id,
+                        title = node.string("title") ?: "Past broadcast",
+                        createdAt = node.string("createdAt").orEmpty(),
+                        lengthSeconds = node["lengthSeconds"]?.jsonPrimitive?.intOrNull ?: 0,
+                        thumbnailUrl = thumbnail,
+                    )
+                }
+                val pageInfo = videos["pageInfo"] as? JsonObject
+                TwitchResult.Success(
+                    TwitchVodPage(
+                        vods = vods,
+                        endCursor = pageInfo?.string("endCursor"),
+                        hasNextPage = pageInfo?.get("hasNextPage")?.jsonPrimitive?.contentOrNull == "true",
+                    ),
+                )
+            }
+        }
+    }
+
     /**
-     * Direct live-status probe — the PlaybackAccessToken endpoint happily
-     * issues tokens for offline channels, so "token != null" is NOT a
-     * liveness signal. Ask the GQL `user.stream` field directly: non-null
-     * means live, null means offline, user == null means wrong channel name.
+     * Direct live-status probe. The playback-token endpoint issues tokens for
+     * offline channels too, so token success is not a liveness signal.
      */
     suspend fun isLive(channel: String): Boolean? = withContext(Dispatchers.IO) {
         val login = channel.trim().lowercase().ifEmpty { return@withContext null }
-        val root = postGraphQl(
+        when (val response = postGraphQl(
             query = IS_LIVE_QUERY,
             variables = buildJsonObject { put("login", JsonPrimitive(login)) },
-        ) ?: return@withContext null
-        val user = root["data"]?.jsonObject?.get("user")
-            ?: return@withContext null
-        if (user is JsonNull) return@withContext null
-        (user as? JsonObject)?.get("stream")?.let { it !is JsonNull } ?: false
+        )) {
+            is TwitchResult.Failure -> {
+                Log.w(TAG, "isLive($login): ${response.reason}")
+                null
+            }
+            is TwitchResult.Success -> {
+                val user = response.value["data"]?.jsonObject?.get("user")
+                    ?: return@withContext null
+                if (user is JsonNull) return@withContext null
+                (user as? JsonObject)?.get("stream")?.let { it !is JsonNull } ?: false
+            }
+        }
     }
 
-    private fun fetchPlaybackToken(login: String, isLive: Boolean, vodId: String): PlaybackToken? {
+    private fun fetchPlaybackToken(
+        login: String,
+        isLive: Boolean,
+        vodId: String,
+    ): TwitchResult<PlaybackToken> {
         val body = buildJsonObject {
             put("operationName", JsonPrimitive("PlaybackAccessToken"))
             put("variables", buildJsonObject {
@@ -195,32 +298,27 @@ class TwitchStreamResolver(
             .header("Content-Type", "application/json")
             .post(body.toRequestBody(JSON_MEDIA))
             .build()
-        val raw = runCatching {
-            Http.client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "GQL PlaybackAccessToken -> HTTP ${response.code} for $login")
-                    return@use null
+
+        return when (val response = executeJson(request, "Twitch playback token request")) {
+            is TwitchResult.Failure -> response
+            is TwitchResult.Success -> {
+                val field = if (isLive) "streamPlaybackAccessToken" else "videoPlaybackAccessToken"
+                val pat = response.value["data"]?.jsonObject?.get(field) as? JsonObject
+                    ?: return TwitchResult.Failure(
+                        reason = "Twitch did not return a playback token for ${if (isLive) "@$login" else "that VOD"}.",
+                    )
+                val value = pat["value"]?.jsonPrimitive?.contentOrNull
+                val signature = pat["signature"]?.jsonPrimitive?.contentOrNull
+                if (value.isNullOrBlank() || signature.isNullOrBlank()) {
+                    TwitchResult.Failure("Twitch returned an incomplete playback token; try again.")
+                } else {
+                    TwitchResult.Success(PlaybackToken(value, signature))
                 }
-                response.body?.string()
             }
-        }.onFailure { Log.w(TAG, "PAT fetch failed for $login", it) }.getOrNull()
-            ?: return null
-        val root = runCatching { json.parseToJsonElement(raw).jsonObject }
-            .onFailure { Log.w(TAG, "PAT response parse failed", it) }
-            .getOrNull()
-            ?: return null
-        val field = if (isLive) "streamPlaybackAccessToken" else "videoPlaybackAccessToken"
-        val pat = root["data"]?.jsonObject?.get(field) as? JsonObject
-            ?: run {
-                Log.w(TAG, "no $field in PAT response for $login")
-                return null
-            }
-        val value = pat["value"]?.jsonPrimitive?.contentOrNull ?: return null
-        val signature = pat["signature"]?.jsonPrimitive?.contentOrNull ?: return null
-        return PlaybackToken(value, signature)
+        }
     }
 
-    private fun postGraphQl(query: String, variables: JsonObject): JsonObject? {
+    private fun postGraphQl(query: String, variables: JsonObject): TwitchResult<JsonObject> {
         val body = buildJsonObject {
             put("query", JsonPrimitive(query))
             put("variables", variables)
@@ -231,27 +329,83 @@ class TwitchStreamResolver(
             .header("Content-Type", "application/json")
             .post(body.toRequestBody(JSON_MEDIA))
             .build()
-        val raw = runCatching {
-            Http.client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "GQL query -> HTTP ${response.code}")
-                    return@use null
-                }
-                response.body?.string()
-            }
-        }.onFailure { Log.w(TAG, "GQL query failed", it) }.getOrNull() ?: return null
-        return runCatching { json.parseToJsonElement(raw).jsonObject }
-            .onFailure { Log.w(TAG, "GQL response parse failed", it) }
-            .getOrNull()
+        return executeJson(request, "Twitch catalog request")
     }
+
+    /** Execute and parse one response, preserving HTTP, network, and schema errors. */
+    private fun executeJson(request: Request, operation: String): TwitchResult<JsonObject> = try {
+        Http.client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val failure = httpFailure(operation, response.code)
+                Log.w(TAG, "$operation -> HTTP ${response.code}")
+                return@use failure
+            }
+            val raw = response.body?.string()
+                ?: return@use TwitchResult.Failure("$operation returned an empty response.")
+            runCatching { json.parseToJsonElement(raw).jsonObject }
+                .fold(
+                    onSuccess = { root ->
+                        val graphQlMessage = root.graphQlError()
+                        if (graphQlMessage != null) {
+                            Log.w(TAG, "$operation -> GraphQL: $graphQlMessage")
+                            TwitchResult.Failure("Twitch rejected the request: $graphQlMessage")
+                        } else {
+                            TwitchResult.Success(root)
+                        }
+                    },
+                    onFailure = { error ->
+                        Log.w(TAG, "$operation response parse failed", error)
+                        TwitchResult.Failure(
+                            "Twitch returned an unexpected response; the provider adapter may need an update.",
+                            retryable = false,
+                        )
+                    },
+                )
+        }
+    } catch (error: java.net.SocketTimeoutException) {
+        Log.w(TAG, "$operation timed out", error)
+        TwitchResult.Failure("Twitch request timed out. Check the network and try again.")
+    } catch (error: java.io.IOException) {
+        Log.w(TAG, "$operation network failure", error)
+        TwitchResult.Failure("Network connection to Twitch failed.")
+    } catch (error: Throwable) {
+        Log.w(TAG, "$operation failed", error)
+        TwitchResult.Failure("Twitch request failed; try again.")
+    }
+
+    private fun httpFailure(operation: String, code: Int): TwitchResult.Failure {
+        val reason = when (code) {
+            401, 403 -> "$operation was denied by Twitch (HTTP $code)."
+            404 -> "$operation was not found (HTTP 404). The Twitch route may have changed."
+            429 -> "Twitch rate-limited the request. Wait a moment and retry."
+            in 500..599 -> "Twitch is temporarily unavailable (HTTP $code)."
+            else -> "$operation failed (HTTP $code)."
+        }
+        val retryable = code == 408 || code == 425 || code == 429 || code >= 500
+        return TwitchResult.Failure(reason, retryable)
+    }
+
+    private fun JsonObject.graphQlError(): String? {
+        val errors = this["errors"] as? JsonArray ?: return null
+        return errors.mapNotNull { element ->
+            ((element as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull
+        }.joinToString("; ")
+            .take(180)
+            .takeIf { it.isNotBlank() }
+    }
+
+    private fun unexpectedResponse(surface: String): TwitchResult.Failure =
+        TwitchResult.Failure(
+            "Twitch returned an unexpected response for $surface; the provider adapter may need an update.",
+            retryable = false,
+        )
 
     private fun JsonObject.string(key: String): String? =
         this[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
 
-    private data class PlaybackToken(val value: String, val signature: String)
+    private fun cacheBuster(): String = (Math.random() * 9_999_999).toInt().toString()
 
-    @Suppress("unused")
-    private fun encode(s: String) = URLEncoder.encode(s, "UTF-8")
+    private data class PlaybackToken(val value: String, val signature: String)
 
     companion object {
         private const val TAG = "TwitchResolver"
