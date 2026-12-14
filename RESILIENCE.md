@@ -1214,14 +1214,14 @@ chat was the only Twitch-specific surface reducing that video area.
   for Twitch search keyboard focus, archive scrolling, VOD resume/seek, live
   chat/fullscreen, and player error-button focus.
 
-## 2026-12-14 Anime repeated-rebuffer recovery and user override (working-tree candidate)
+## 2026-12-14 Anime repeated-rebuffer recovery and user override (released v0.4.122)
 
 The long player watchdog already recovered a route after roughly twelve
 seconds of total non-progress. That did not catch a route which repeatedly
 rebuffered for short periods while still advancing the playhead, which matches
 the freezes and one-to-two-second skips reported during Black Clover playback.
 
-### Changes in this candidate
+### Changes in this release
 
 - Added a bounded `PlaybackRebufferTracker` for one native player source. After
   the player has reached `READY`, three real `BUFFERING` transitions inside
@@ -1250,6 +1250,27 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
 - If no route callback exists, the player now exposes a direct repeated-buffer
   message instead of leaving the user on a silent black screen.
 
+### v0.4.122 release evidence
+
+- Released from commit `8f7456e`, tag `v0.4.122`, through GitHub Actions run
+  `49412419660` (job `152091006222`). The workflow completed successfully,
+  including the signed release build and upload.
+- Published release:
+  https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.122 is non-draft
+  and non-prerelease. Its hosted `dt-streamz.apk` asset is 13,212,868 bytes
+  with GitHub's reported SHA-256
+  `5b571ffded3d5de6be8ff4473677223a5bb8e5332d52be31ab60fb13033fe1a5`.
+- The local release build used for emulator smoke was 13,212,868 bytes with
+  SHA-256
+  `17A1EA9650447CB800EFED1A6E5F4EF1334213F5E68E2F42A1B0D50588F0C01E`.
+  The hosted release digest is the canonical download identity; the local and
+  hosted files were not asserted byte-for-byte identical.
+- Remote `main` and tag `v0.4.122` both resolve to `8f7456e`. The configured
+  origin redirects from the former repository location to `MaxxTopia/dt-streamz`.
+- The local APK installed as `com.dt.streamz` versionCode 136/versionName
+  0.4.122, accepted D-pad input, exposed 19 focusable UI nodes, and produced no
+  fatal app exception in the smoke log. This is emulator evidence only.
+
 ### Verification and handoff
 
 - Passed in the isolated worktree: `:app:testDebugUnitTest`,
@@ -1257,16 +1278,16 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
   `:app:assembleRelease` (`BUILD SUCCESSFUL`; the new tracker tests were
   included). `git diff --check` also passed.
 - After the user-choice change, the same unit-test, compile, lint, and signed
-  release-assembly gate passed again. The final release APK is 13,212,984
-  bytes with SHA-256
-  `D79EB203520C4E70958BEC7A4BC8102ECC2FEA4F6E058CD4A94C1462C6B253F9`.
+  release-assembly gate passed again. The versioned v0.4.122 release build is
+  recorded above; the earlier 0.4.121 candidate hash is retained only as
+  historical evidence below.
 - The superseded failover-only build artifacts were: debug APK SHA-256
   `C54A5AA5CA80A7255B46D1BA34457675F78517580726B7AA2B0D35094128AE34` and
   release APK SHA-256
   `AF86679325515B638FCD0D5768A5BE84B89C0923EA6791CA4D024D3274E6C828`.
 - The existing `Television_1080p` AVD was the only installed AVD; no duplicate
   emulator was created or deleted. The release APK installed as
-  `com.dt.streamz` versionCode 135/versionName 0.4.121, launched into
+  `com.dt.streamz` versionCode 136/versionName 0.4.122, launched into
   `MainActivity`, accepted D-pad input, exposed 19 focusable UI nodes, and
   produced no app fatal exception in the smoke log.
 - The final rebuilt release was reinstalled over that same package and passed
