@@ -1232,20 +1232,32 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
   selects an already-admitted backup with the same English/Japanese audio mode,
   keeps the current position, and remains subject to the existing bounded
   recovery attempts. No untested mirror and no unlimited retry loop were added.
+- If no same-language candidate exists, recovery makes one bounded fresh
+  provider request in the same audio mode rather than silently switching Dub to
+  Sub or vice versa. If that also fails, the player retains the exact safe
+  reason, offers Retry and Back, and exposes Change source when another manual
+  source choice exists.
 - If no route callback exists, the player now exposes a direct repeated-buffer
   message instead of leaving the user on a silent black screen.
 
 ### Verification and handoff
 
-- Passed in the isolated worktree: `:app:testDebugUnitTest` and
-  `:app:compileDebugKotlin` (`BUILD SUCCESSFUL`; the new tracker tests were
+- Passed in the isolated worktree: `:app:testDebugUnitTest`,
+  `:app:compileDebugKotlin`, `:app:lintDebug`, `:app:assembleDebug`, and
+  `:app:assembleRelease` (`BUILD SUCCESSFUL`; the new tracker tests were
   included). `git diff --check` also passed.
-- The combined lint/debug/release packaging attempt was blocked by the host
-  running out of C: drive space during Android resource/native packaging. No
-  APK from this candidate was produced, installed, published, or claimed live.
-- Emulator and physical VSeeBox playback proof remain open. The emulator's
-  `Television_1080p` AVD currently occupies about 15 GB, so the host needs
-  safe disk headroom before a clean install/controller smoke test.
+- Built artifacts: debug APK SHA-256
+  `C54A5AA5CA80A7255B46D1BA34457675F78517580726B7AA2B0D35094128AE34` and
+  release APK SHA-256
+  `AF86679325515B638FCD0D5768A5BE84B89C0923EA6791CA4D024D3274E6C828`.
+- The existing `Television_1080p` AVD was the only installed AVD; no duplicate
+  emulator was created or deleted. The release APK installed as
+  `com.dt.streamz` versionCode 135/versionName 0.4.121, launched into
+  `MainActivity`, accepted D-pad input, exposed 19 focusable UI nodes, and
+  produced no app fatal exception in the smoke log.
+- Provider playback and physical VSeeBox proof remain open. Emulator launch
+  and controller wiring do not prove that the provider delivers Black Clover
+  episode 94 segments reliably on the box.
 - User-owned gate: on the next install, play Black Clover season 1 episode 94
   in English from a fresh start and Resume, hold RIGHT across the intro, then
   watch at least five minutes. Expected behavior is no source switch for a
