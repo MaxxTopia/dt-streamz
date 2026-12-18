@@ -1308,3 +1308,65 @@ the freezes and one-to-two-second skips reported during Black Clover playback.
 | Anime HLS edge repeatedly rebuffers but still advances | Three post-READY `BUFFERING` transitions in 45 seconds, excluding intentional seeks | Let the viewer keep watching or explicitly try a same-language route; preserve position either way | HOT/UI |
 | All same-language edges are unhealthy | Existing bounded recovery attempts are exhausted or every candidate fails probing | Show the provider/player reason and keep Retry, Change source, and Back focusable | REBUILD |
 | Provider publishes only one high-bitrate rendition | Route probe succeeds but the TV still buffers on sustained playback | Do not pretend failover changes bitrate; add an approved adaptive/lower-bitrate provider route separately | REBUILD |
+
+## 2026-12-17 Playback startup, anime admission, and seek responsiveness (released v0.4.123)
+
+This pass addressed the new playback reports independently of the earlier
+rebuffer-failover release. The live anime response for Black Clover episode 107
+was returning a playable `megavid.buzz` source, but the Android resolver rejected
+that host before relay and segment probing. Movie/TV routes continue to use the
+native resolver first and the existing direct embed fallbacks when the upstream
+provider is paused or unavailable.
+
+### Changes in this release
+
+- Admitted `megavid.buzz` to the narrow native media-host allowlist. HTTPS,
+  HLS-shape, relay, playlist, and first-segment checks still gate admission; no
+  arbitrary page or host allowlist was added.
+- Added a bounded WebView startup audio pass that clears HTML5 `muted`, sets
+  volume to 1, and clicks only explicit startup controls such as Unmute or
+  Turn sound on. It runs only during startup and does not prevent a viewer from
+  muting playback later. YouTube's wrapper also requests unmuted playback on
+  ready, play/pause, and next-video transitions.
+- Made native ExoPlayer's initial volume explicit at 1.0 and reduced the VOD
+  start-after-seek gate from 12/15 seconds to 6/8 seconds while retaining the
+  45-second minimum VOD buffer and existing stall/rebuffer recovery.
+- Preserved the existing unsafe-content and ad/verification protections. The
+  app does not bypass an explicit-content safety block or instruct users to
+  defeat a provider's ad/verification gate; those routes remain unavailable
+  with a reason rather than becoming an unbounded retry loop.
+
+### Verification and release evidence
+
+- Passed in the isolated worktree: `:app:testDebugUnitTest`, `:app:lintDebug`,
+  `:app:assembleDebug`, `:app:assembleRelease`, and `git diff --check`.
+- Local signed release APK: package `com.dt.streamz`, versionCode 137,
+  versionName 0.4.123, size 13,212,984 bytes, SHA-256
+  `15B9CF51BFD16D943016F6FB194C0B7E89A2F6436BB52EFE4EB3CBB29961009B`.
+- Released commit `e194d9b`, tag `v0.4.123`, through GitHub Actions run
+  `50194421507` (job `154799662580`). The run completed successfully.
+- Published release:
+  https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.123 is non-draft
+  and non-prerelease. Its `dt-streamz.apk` asset is uploaded at 13,212,868
+  bytes with GitHub's reported SHA-256
+  `350a21a80fa066b0f0f9a5d2e132fbc027ee196a0846a0e85e99b2082462d9a6`.
+- Read-only source canaries from this PC returned HTTP 200 for Black Clover
+  episode 107's Gogo anime response; it exposed `megavid.buzz` and
+  `megacloud.animanga.fun`, and the first source's relay returned an HLS
+  playlist with HTTP 200. Grey's Anatomy direct VidLink and VidSrc pages also
+  returned HTTP 200. Page/playlist status is not proof of sustained video,
+  audio, subtitle, or physical-box playback.
+- No emulator or physical VSeeBox was connected for this release. Emulator
+  installation, D-pad focus, audible startup, Black Clover episode 107
+  sustained playback, 10-second seek latency, Grey's Anatomy playback, and
+  the user's remote remain Diggy-owned acceptance gates.
+
+### Follow-up gate
+
+Install the published APK on the box, play Black Clover episode 107 in English
+from a fresh start and after Resume, hold RIGHT across the intro, and confirm
+that audio starts audible, a seek resumes within the shorter start gate, and
+the playhead does not show unexplained discontinuities. Then test one Grey's
+Anatomy episode through the native/direct fallback path. If a title is still
+blocked by explicit-content safety or a provider's ad/verification gate, the
+player should state that reason rather than attempting to bypass it.
