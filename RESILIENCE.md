@@ -1370,3 +1370,54 @@ the playhead does not show unexplained discontinuities. Then test one Grey's
 Anatomy episode through the native/direct fallback path. If a title is still
 blocked by explicit-content safety or a provider's ad/verification gate, the
 player should state that reason rather than attempting to bypass it.
+
+## 2026-12-17 The Drop: A Snowfall Saga catalog addition (released v0.4.124)
+
+This pass adds the canonical series identity for The Drop: A Snowfall Saga to
+the TV catalog. The entry uses IMDb `tt36210894`, which resolves to TMDb TV
+`304842`; the existing TVMaze episode lookup then supplies the released Season
+1 episode metadata. No empty or unreleased season was fabricated.
+
+### Changes in this release
+
+- Added The Drop: A Snowfall Saga to `VidSrcProvider`'s curated TV catalog with
+  its TMDb poster and Drama/Crime/Music genres.
+- Confirmed the eight Season 1 episodes are surfaced with their titles:
+  Click Pop, Street Matrix, Family Matters, The Big Push, Homecoming, Exit
+  Wounds, Blood In, Blood Out, and Hercules.
+- Bumped the Android release to versionCode 138/versionName 0.4.124.
+
+### Verification and release evidence
+
+- Passed in the isolated worktree: `:app:compileDebugKotlin`,
+  `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`,
+  `:app:assembleRelease`, `git diff --check`, shipped-script ASCII check, and
+  APK v2 signature verification.
+- The `Television_1080p` API-30 emulator installed the debug build, accepted
+  D-pad navigation to TV search, opened the canonical title, and displayed all
+  eight named episodes. Episodes 1 and 2 loaded the Vidlink fallback in the
+  in-app player; episode 1 reached a real video frame and episode 2 confirmed
+  its distinct S1E2 video surface.
+- Read-only route canaries returned HTTP 200 for both Vidlink and Vidsrc for
+  every Season 1 episode (1 through 8). These are route/page checks, not proof
+  of uninterrupted audio, subtitles, or physical-box playback.
+- The native VidNest resolver returned a temporary provider-rate-limited 403
+  during the canary. The app continued through its existing Vidlink/Vidsrc
+  fallback chain; this can increase startup time while the native resolver is
+  unhealthy but did not prevent the tested episode from playing.
+- Released commit `4790830`, tag `v0.4.124`, through GitHub Actions run
+  `50236360922` (job `154938228508`), which completed successfully.
+- Published release:
+  https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.124 is non-draft
+  and non-prerelease. Its `dt-streamz.apk` asset is 13,212,868 bytes with
+  hosted SHA-256
+  `80a10a5ad7d1159d666aeb0642bd91d7a129d684ba3b5605da4caabb2313dec1`.
+
+### Follow-up gate
+
+Install the published APK on the physical VSeeBox and test all eight episodes,
+including Resume and controller navigation. Confirm that the user can endure
+normal buffering without being ejected, and capture the exact episode/source
+if the native rate-limit fallback takes too long or any provider returns a
+playback error. Physical-box playback, audio/subtitle selection, and remote
+focus remain Diggy-owned acceptance gates; the emulator does not prove them.
