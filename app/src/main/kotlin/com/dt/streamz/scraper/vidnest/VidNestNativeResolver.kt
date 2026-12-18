@@ -73,6 +73,10 @@ object VidNestNativeResolver {
         "s8-t25.97bf1.com",
         "embed.vidrift.net",
         "i-arch-400.rasta428jem.com",
+        // The current Gogo/MegaVid response uses this relay host for the
+        // primary episode source. Keep it behind the existing HTTPS/HLS
+        // checks and native playlist/segment probes.
+        "megavid.buzz",
         "megacloud.animanga.fun",
         "upcloud.animanga.fun",
     )

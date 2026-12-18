@@ -284,8 +284,12 @@ fun PlayerScreen(
             .setBufferDurationsMs(
                 /* minBufferMs = */ if (live) 8_000 else 45_000,
                 /* maxBufferMs = */ if (live) 50_000 else 180_000,
-                /* bufferForPlaybackMs = */ if (live) 1_500 else 12_000,
-                /* bufferForPlaybackAfterRebufferMs = */ if (live) 2_000 else 15_000,
+                // Keep the deep VOD cushion above, but do not make every
+                // manual 10-second seek wait for a fifteen-second refill
+                // before resuming. This is the startup gate only; it does not
+                // discard buffered data or disable stall recovery.
+                /* bufferForPlaybackMs = */ if (live) 1_500 else 6_000,
+                /* bufferForPlaybackAfterRebufferMs = */ if (live) 2_000 else 8_000,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -298,6 +302,9 @@ fun PlayerScreen(
             .setSeekForwardIncrementMs(10_000)
             .build()
         exoPlayer.apply {
+                // Make the native route's initial audio state explicit. The
+                // viewer can still mute it later through the player controls.
+                volume = 1f
                 // HLS's default closest-sync seek can round a resume/recovery
                 // target by a keyframe. Exact seeks prevent that from looking
                 // like a random one-to-two-second jump. The player still

@@ -1130,6 +1130,7 @@ fun WebPlayerScreen(
                         if (!playbackStartRequested) {
                             DebugLog.i(TAG, "user start — requesting pending HTML5 video playback")
                             playbackStartRequested = true
+                            webViewRef?.evaluateJavascript(UNMUTE_MEDIA_JS, null)
                             webViewRef?.evaluateJavascript(START_PENDING_MEDIA_JS, null)
                             controlsVisible = false
                             webViewRef?.requestFocus()
@@ -1521,6 +1522,11 @@ private val START_PENDING_MEDIA_JS = """
       var media = findMedia(document);
       if (media) {
         try { media.focus(); } catch (e) {}
+        try {
+          media.muted = false;
+          media.defaultMuted = false;
+          media.volume = 1.0;
+        } catch (e) {}
         try { media.load(); } catch (e) {}
         try { media.dispatchEvent(new Event('play', {bubbles:true})); } catch (e) {}
         try {
@@ -1528,6 +1534,67 @@ private val START_PENDING_MEDIA_JS = """
           if (p && p.catch) p.catch(function() {});
         } catch (e) {}
       }
+    })();
+""".trimIndent()
+
+/**
+ * Providers commonly mount their HTML5 element after the outer page finishes,
+ * and some explicitly start it muted. Apply audio state for a short, bounded
+ * startup window so a successful route starts audible without keeping a
+ * permanent DOM observer or changing a viewer's later mute choice.
+ * Cross-origin frames remain opaque to WebView; those providers must expose
+ * their own audio controls or use the native player path.
+ */
+private val UNMUTE_MEDIA_JS = """
+    (function() {
+      var run = (window.__dtUnmuteRun || 0) + 1;
+      window.__dtUnmuteRun = run;
+
+      function unmuteControls(root) {
+        try {
+          var controls = root.querySelectorAll(
+            'button,[role="button"],[aria-label],[title]'
+          );
+          for (var i = 0; i < controls.length; i++) {
+            var el = controls[i];
+            var label = ((el.getAttribute('aria-label') || '') + ' ' +
+              (el.getAttribute('title') || '') + ' ' +
+              (el.textContent || '')).toLowerCase().trim();
+            if (!/(unmute|turn sound on|enable audio|sound on)/.test(label)) continue;
+            try { el.click(); } catch (e) {}
+          }
+        } catch (e) {}
+      }
+
+      function apply(root) {
+        try {
+          var media = root.querySelectorAll('video,audio');
+          for (var i = 0; i < media.length; i++) {
+            try {
+              media[i].muted = false;
+              media[i].defaultMuted = false;
+              media[i].volume = 1.0;
+            } catch (e) {}
+          }
+          unmuteControls(root);
+          var frames = root.querySelectorAll('iframe');
+          for (var j = 0; j < frames.length; j++) {
+            try {
+              var doc = frames[j].contentDocument;
+              if (doc) apply(doc);
+            } catch (e) {}
+          }
+        } catch (e) {}
+      }
+
+      function applyIfCurrent() {
+        if (window.__dtUnmuteRun === run) apply(document);
+      }
+
+      applyIfCurrent();
+      [0, 150, 500, 1200, 2500, 5000, 9000].forEach(function(delayMs) {
+        setTimeout(applyIfCurrent, delayMs);
+      });
     })();
 """.trimIndent()
 
@@ -1814,6 +1881,7 @@ private class EmbedWebViewClient(
         view.evaluateJavascript(ANTI_REDIRECT_JS, null)
         view.evaluateJavascript(PREPARE_VIDFAST_PLAYBACK_JS, null)
         view.evaluateJavascript(AUTO_SKIP_INTRO_OUTRO_JS, null)
+        view.evaluateJavascript(UNMUTE_MEDIA_JS, null)
         view.evaluateJavascript(HIDE_PLAYER_TITLE_JS, null)
         if (!captionsDefaultOn()) view.evaluateJavascript(DISABLE_CAPTIONS_JS, null)
         if (startPositionMs > 0) view.evaluateJavascript(resumePlaybackScript(startPositionMs), null)
@@ -1828,6 +1896,7 @@ private class EmbedWebViewClient(
         view.evaluateJavascript(ANTI_REDIRECT_JS, null)
         view.evaluateJavascript(PREPARE_VIDFAST_PLAYBACK_JS, null)
         view.evaluateJavascript(AUTO_SKIP_INTRO_OUTRO_JS, null)
+        view.evaluateJavascript(UNMUTE_MEDIA_JS, null)
         view.evaluateJavascript(HIDE_PLAYER_TITLE_JS, null)
         if (!captionsDefaultOn()) view.evaluateJavascript(DISABLE_CAPTIONS_JS, null)
         if (startPositionMs > 0) view.evaluateJavascript(resumePlaybackScript(startPositionMs), null)
@@ -2586,11 +2655,14 @@ private val YT_EMBED_TEMPLATE = """
       videoId: '__VID__',
       host: 'https://www.youtube-nocookie.com',
       playerVars: {
-        autoplay: 1, controls: 1, rel: 0, fs: 1, modestbranding: 1,
+        autoplay: 1, mute: 0, controls: 1, rel: 0, fs: 1, modestbranding: 1,
         playsinline: 1, iv_load_policy: 3, origin: 'https://www.youtube-nocookie.com'
       },
       events: {
-        onReady: function (e) { try { e.target.playVideo(); } catch (x) {} },
+        onReady: function (e) {
+          try { e.target.unMute(); e.target.setVolume(100); } catch (x) {}
+          try { e.target.playVideo(); } catch (x) {}
+        },
         onStateChange: function (e) {
           // ENDED (0): tell native to queue a related video so playback
           // cycles YouTube-style instead of stopping on the end screen.
@@ -2620,13 +2692,23 @@ private val YT_EMBED_TEMPLATE = """
     try {
       if (!player || !player.getPlayerState) return;
       var s = player.getPlayerState();
-      if (s === 1 || s === 3) { player.pauseVideo(); } else { player.playVideo(); }
+      if (s === 1 || s === 3) {
+        player.pauseVideo();
+      } else {
+        try { player.unMute(); player.setVolume(100); } catch (x) {}
+        player.playVideo();
+      }
     } catch (x) {}
   }
   // Native autoplay bridge: load + play the next related video in-place
   // (no page reload, so the player keeps its fullscreen/controls state).
   function ytPlay(id) {
-    try { if (player && player.loadVideoById) { player.loadVideoById(id); } } catch (x) {}
+    try {
+      if (player && player.loadVideoById) {
+        try { player.unMute(); player.setVolume(100); } catch (x) {}
+        player.loadVideoById(id);
+      }
+    } catch (x) {}
   }
 </script>
 <script src="https://www.youtube.com/iframe_api"></script>
