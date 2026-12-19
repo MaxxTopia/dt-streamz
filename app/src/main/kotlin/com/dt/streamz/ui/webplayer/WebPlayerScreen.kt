@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.LazyRow
@@ -543,6 +544,14 @@ fun WebPlayerScreen(
         blockedHosts.clear()
         mainFrameHost = hostOf(activeUrl)
         ytEmbedActive.value = activeUrl.startsWith(YT_EMBED_SCHEME)
+        webViewRef?.apply {
+            // A previous failed mirror may have been made non-focusable so
+            // its error buttons own the remote. Restore the WebView only when
+            // a new mirror is actually being loaded.
+            isFocusable = true
+            isFocusableInTouchMode = true
+            requestFocus()
+        }
         // Re-evaluate the cursor for the new mirror (YT embed hides it; a
         // watch-page / cross-origin fallback restores a normal pointer).
         webViewRef?.pointerIcon = pointerIconFor(ctx, activeUrl.startsWith(YT_EMBED_SCHEME))
@@ -563,7 +572,15 @@ fun WebPlayerScreen(
             // can take it — otherwise the WebView keeps eating D-pad input.
             railVisible = false
             controlsVisible = false
-            webViewRef?.clearFocus()
+            webViewRef?.apply {
+                // WebView can retain native focus after Compose draws the
+                // failure screen, swallowing D-pad input and mouse clicks.
+                // Disable it until Retry or a new mirror explicitly restores
+                // focus so the overlay is the only interactive surface.
+                clearFocus()
+                isFocusable = false
+                isFocusableInTouchMode = false
+            }
             com.dt.streamz.diag.Telemetry.report(
                 "playback_failed",
                 mapOf(
@@ -1176,6 +1193,9 @@ fun WebPlayerScreen(
                 onRetry = {
                     // Restart the walk from the original embed.
                     webViewRef?.let { wv ->
+                        wv.isFocusable = true
+                        wv.isFocusableInTouchMode = true
+                        wv.requestFocus()
                         wv.stopLoading()
                         blockedHosts.clear()
                         lastShortPreviewDurationMs = null
@@ -1895,11 +1915,15 @@ private fun ErrorOverlay(
     // as the overlay enters composition so D-pad lands on it.
     val retryFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
+        delay(60)
+        runCatching { retryFocus.requestFocus() }
+        delay(150)
         runCatching { retryFocus.requestFocus() }
     }
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(10f)
             // Never leave a failed embed/ad wall visible behind the error
             // message. A failed mirror is a clean, opaque app state. Consume
             // pointer input at the final pass too: the WebView is still in

@@ -1482,6 +1482,7 @@ private fun playRouteFor(
         sourceChoices = siblings,
         startupFallbackDelayMs = if (
             source.serverLabel.orEmpty().contains("MegaPlay", ignoreCase = true)
+                || source.serverLabel.orEmpty().contains("MegaVid", ignoreCase = true)
                 || source.serverLabel.orEmpty().contains("VidNest Native", ignoreCase = true)
         ) {
             12_000L

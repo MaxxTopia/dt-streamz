@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
@@ -107,6 +108,13 @@ private const val REBUFFER_BURST_WINDOW_MS = 45_000L
 private const val REBUFFER_BURST_LIMIT = 3
 /** Do not count buffering caused by an intentional seek as route failure. */
 private const val SEEK_REBUFFER_SUPPRESS_MS = 1_500L
+/**
+ * A route that has not played for this long is still in startup territory.
+ * Once it has crossed this boundary, a later provider/decoder failure must
+ * stay on the current player so a route refresh cannot eject the viewer from
+ * a watch that had already started.
+ */
+private const val STABLE_PLAYBACK_POSITION_MS = 15_000L
 
 /**
  * Media3 1.5 moved subtitle parsing into extraction by default. External
@@ -226,6 +234,26 @@ fun PlayerScreen(
     val onEndedCb by rememberUpdatedState(onEnded)
     val onExitCb by rememberUpdatedState(onExit)
     val onPlaybackErrorCb by rememberUpdatedState(onPlaybackError)
+
+    fun releasePlayerFocusForOverlay() {
+        playerViewRef?.apply {
+            // PlayerView is a native focus owner. Clearing focus alone is not
+            // enough on some Android-TV boxes: it can immediately reclaim the
+            // D-pad while the Compose error buttons are on screen.
+            isFocusable = false
+            isFocusableInTouchMode = false
+            clearFocus()
+            hideController()
+        }
+    }
+
+    fun restorePlayerFocus() {
+        playerViewRef?.apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            requestFocus()
+        }
+    }
 
     // Remembered-captions plumbing + audio-language switching state.
     val playbackPrefs = remember {
@@ -427,10 +455,15 @@ fun PlayerScreen(
                     override fun onPlayerError(error: PlaybackException) {
                         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
                         val duration = exoPlayer.duration
+                        val stablePlayback = hasStablePlayback(
+                            reachedReady = reachedReadyForRebuffer,
+                            positionMs = position,
+                        )
                         DebugLog.e(
                             "DtPlayer",
                             "error=${error.errorCodeName} position=$position " +
-                                "state=${playbackStateName(exoPlayer.playbackState)}",
+                                "state=${playbackStateName(exoPlayer.playbackState)} " +
+                                "stable=$stablePlayback",
                         )
                         findHttpResponseFailure(error)?.let { failure ->
                             Log.e(
@@ -441,15 +474,18 @@ fun PlayerScreen(
                         if (position > 0L) {
                             onProgressCb(position, if (duration > 0L) duration else 0L)
                         }
-                        // If the host registered a fallback (YouTube -> embed),
-                        // hand off immediately — no toast, least delay.
+                        // A source that fails before it becomes stable may use
+                        // the route fallback. Once the viewer has actually
+                        // watched it, keep this player in place and show a
+                        // focusable error instead of replacing the player
+                        // mid-watch with a black screen or a new provider.
                         val fallback = onPlaybackErrorCb
                         rebufferChoiceVisible = false
                         optionsOpen = false
-                        if (fallback != null) {
+                        if (fallback != null && !stablePlayback) {
                             fallback(position, null)
                         } else {
-                            playbackError = error.errorCodeName
+                            playbackError = nativePlaybackErrorMessage(error, stablePlayback)
                         }
                     }
 
@@ -531,8 +567,21 @@ fun PlayerScreen(
             player.playbackState != Player.STATE_ENDED
         ) {
             val position = player.currentPosition.coerceAtLeast(0L)
-            if (onPlaybackErrorCb != null) onPlaybackErrorCb?.invoke(position, null)
-            else playbackError = "startup timeout"
+            // This timer belongs to startup only. A resumed episode can still
+            // be BUFFERING when the timer fires even though the viewer has
+            // already watched this source for minutes. Never replace that
+            // player from a stale startup timer; the stall watchdog owns the
+            // post-start failure path and keeps the current source selected.
+            if (position >= STABLE_PLAYBACK_POSITION_MS) {
+                DebugLog.w(
+                    "DtPlayer",
+                    "ignoring startup timeout after stable playback position=$position",
+                )
+            } else if (onPlaybackErrorCb != null) {
+                onPlaybackErrorCb?.invoke(position, null)
+            } else {
+                playbackError = "Startup timed out before the source began playback."
+            }
         }
     }
 
@@ -674,15 +723,19 @@ fun PlayerScreen(
                 continue
             }
 
+            val stablePlayback = hasStablePlayback(
+                reachedReady = reachedReady,
+                positionMs = resumePosition,
+            )
             val fallback = onPlaybackErrorCb
-            if (fallback != null && bufferedAheadMs < HEALTHY_BUFFER_AHEAD_MS) {
+            if (fallback != null && !stablePlayback && bufferedAheadMs < HEALTHY_BUFFER_AHEAD_MS) {
                 fallback(resumePosition, null)
             } else if (bufferedAheadMs >= HEALTHY_BUFFER_AHEAD_MS) {
                 playbackError =
                     "The stream buffered successfully, but the device decoder stopped. Retry resets playback at " +
                         "the current position."
             } else {
-                playbackError = if (live) "live stream stalled" else "playback stalled"
+                playbackError = stalledPlaybackMessage(live, resumePosition, stablePlayback)
             }
             break
         }
@@ -730,7 +783,7 @@ fun PlayerScreen(
         rebufferTracker.clear()
         player.playWhenReady = true
         recoveryNotice = "Continuing on this source"
-        playerViewRef?.requestFocus()
+        restorePlayerFocus()
     }
 
     fun trySameLanguageSource() {
@@ -1020,14 +1073,16 @@ fun PlayerScreen(
             )
         }
         }
+        if (playbackError != null) {
+            BackHandler(enabled = true) { onExitCb() }
+        }
         playbackError?.let { reason ->
             val errorFocus = remember { FocusRequester() }
             LaunchedEffect(reason) {
                 // PlayerView is a native focus owner and can keep swallowing
                 // D-pad events after the error overlay is drawn. Release it,
                 // then request focus after Compose has committed the chips.
-                playerViewRef?.clearFocus()
-                playerViewRef?.hideController()
+                releasePlayerFocusForOverlay()
                 delay(50)
                 runCatching { errorFocus.requestFocus() }
                 delay(150)
@@ -1036,6 +1091,7 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .zIndex(10f)
                     .background(Color.Black.copy(alpha = 0.9f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1061,6 +1117,7 @@ fun PlayerScreen(
                         ) {
                             playbackError = null
                             retryNonce++
+                            restorePlayerFocus()
                         }
                         if (onChangeSource != null) {
                             PlayerChip("Change source", onClick = onChangeSource)
@@ -1079,8 +1136,7 @@ fun PlayerScreen(
             LaunchedEffect(Unit) {
                 // PlayerView is a native focus owner and otherwise keeps
                 // swallowing the remote even though this overlay is visible.
-                playerViewRef?.clearFocus()
-                playerViewRef?.hideController()
+                releasePlayerFocusForOverlay()
                 delay(50)
                 runCatching { rebufferChoiceFocus.requestFocus() }
                 delay(150)
@@ -1089,6 +1145,7 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .zIndex(10f)
                     .background(Color.Black.copy(alpha = 0.78f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1117,6 +1174,7 @@ fun PlayerScreen(
                             rebufferChoiceVisible = false
                             allowRecoverableRebuffering = false
                             retryNonce++
+                            restorePlayerFocus()
                         })
                         if (onPlaybackErrorCb != null) {
                             PlayerChip("Try same language", onClick = ::trySameLanguageSource)
@@ -1153,6 +1211,32 @@ private fun findHttpResponseFailure(error: PlaybackException): HttpDataSource.In
         cause = cause.cause
     }
     return null
+}
+
+private fun hasStablePlayback(reachedReady: Boolean, positionMs: Long): Boolean =
+    reachedReady && positionMs >= STABLE_PLAYBACK_POSITION_MS
+
+private fun nativePlaybackErrorMessage(error: PlaybackException, stablePlayback: Boolean): String {
+    val http = findHttpResponseFailure(error)
+    val detail = if (http != null) {
+        "provider returned HTTP ${http.responseCode}"
+    } else {
+        "Media3 reported ${error.errorCodeName}"
+    }
+    return if (stablePlayback) {
+        "This source stopped after playback had started ($detail). Retry stays on this source; " +
+            "Change source chooses another route."
+    } else {
+        "Playback failed before the source became stable ($detail). Retry or choose another route."
+    }
+}
+
+private fun stalledPlaybackMessage(live: Boolean, positionMs: Long, stablePlayback: Boolean): String {
+    val elapsedSeconds = positionMs.coerceAtLeast(0L) / 1_000L
+    val kind = if (live) "Live playback" else "This source"
+    val phase = if (stablePlayback) "after playback had started" else "during startup"
+    return "$kind stopped advancing $phase at ${elapsedSeconds}s after two recovery attempts. " +
+        "Retry stays on this source; Change source chooses another route."
 }
 
 private fun playbackStateName(state: Int): String = when (state) {
