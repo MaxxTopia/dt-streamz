@@ -1733,3 +1733,39 @@ that the playhead lands within the provider's normal keyframe tolerance. Then
 watch long enough to confirm the lower seek gate did not increase ordinary
 rebuffering. If it does, tune the three-second user-action gate separately
 from the post-rebuffer cushion rather than reducing both.
+## 2026-12-19 v0.4.125 published
+
+The accumulated playback-resilience work was released as v0.4.125. The
+release commit is `00f243c` with versionCode 139/versionName 0.4.125. It
+includes the native VOD seek-gate reduction and nearest-sync remote skip fast
+path, the existing short-preview admission and exact failure reasons, the
+controller-focus/error-overlay hardening, and the other app changes already
+recorded above. The separate-resolver-client proposal remains intentionally
+out of scope.
+
+### Release evidence
+
+- Local gates passed before publication: `:app:testDebugUnitTest`,
+  `:app:lintDebug`, `:app:assembleDebug`, `:app:assembleRelease`,
+  release `lintVital`, `git diff --check`, and the shipped-script ASCII check.
+- The versioned debug APK installed on the existing API-30
+  `Television_1080p` emulator. `com.dt.streamz.debug` versionCode 139 was
+  resumed at `com.dt.streamz.MainActivity`; no sampled fatal app exception
+  appeared in launch logcat.
+- `main` and tag `v0.4.125` were pushed. GitHub Actions run `50425294257`
+  completed successfully and published the non-draft, non-prerelease
+  `dt-streamz.apk` asset at the `MaxxTopia/dt-streamz` release page. GitHub's
+  recorded asset digest is
+  `sha256:3ec9db99db8475869e1326ad37fdd99a82d2575fb679c5b2ac0bead3ceb978b4`.
+- GitHub moved the repository from the old `dtman-gif/dt-streamz` location to
+  `MaxxTopia/dt-streamz` while preserving redirects. The old updater API URL
+  returned v0.4.125 through that redirect, so no updater change was made in
+  this release.
+
+### Remaining acceptance gate
+
+This is source/build/emulator/release proof, not physical-box proof. Diggy
+still needs to install v0.4.125 on the VSeeBox/SuperBox and test a known-good
+VOD with repeated LEFT/RIGHT, pause/resume, and a long watch. Provider
+availability, Wi-Fi/DNS behavior, actual seek feel, audio/subtitles, and
+sustained playback remain device-owned checks.
