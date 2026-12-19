@@ -169,7 +169,8 @@ class AnicrushProvider(
 
     private fun absoluteImage(path: String?): String? {
         if (path.isNullOrBlank()) return null
-        if (path.startsWith("http://") || path.startsWith("https://")) return path
+        if (path.startsWith("http://")) return "https://${path.removePrefix("http://")}"
+        if (path.startsWith("https://")) return path
         val clean = path.trimStart('/')
         return "$IMG$clean"
     }

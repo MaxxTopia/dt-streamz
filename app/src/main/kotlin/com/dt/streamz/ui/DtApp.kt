@@ -47,6 +47,7 @@ import com.dt.streamz.data.CANONICAL_ANILIST_PROVIDER_ID
 import com.dt.streamz.data.MediaKind
 import com.dt.streamz.data.ProgressMath
 import com.dt.streamz.data.RecommendationRanking
+import com.dt.streamz.data.CatalogVisibility
 import com.dt.streamz.data.StreamKind
 import com.dt.streamz.data.StreamSource
 import com.dt.streamz.data.WatchEntry
@@ -200,9 +201,6 @@ fun DtApp() {
                 "no_source",
                 mapOf(
                     "provider" to pid,
-                    "title" to tid,
-                    "episode" to eid,
-                    "label" to label,
                     "reason" to reason,
                 ),
             )
@@ -313,7 +311,11 @@ fun DtApp() {
     fun advanceEpisode(r: Route.Player, delta: Int, manual: Boolean) =
         advanceFrom(r.providerId, r.titleId, r.episodeId, r.title, delta, manual)
 
-    fun refreshAnimePlayback(r: Route.Player, resumePositionMs: Long) {
+    fun refreshAnimePlayback(
+        r: Route.Player,
+        resumePositionMs: Long,
+        failureReason: String? = null,
+    ) {
         if (
             r.providerId != CANONICAL_ANILIST_PROVIDER_ID ||
                 r.automaticRecoveryAttempt >= MAX_ANIME_PLAYBACK_RECOVERY_ATTEMPTS
@@ -384,13 +386,14 @@ fun DtApp() {
                     )
                 }
                 if (refreshed == null) {
-                    val reason = if (refreshedSources.isEmpty()) {
-                        "$modeLabel playback could not get a different verified route. " +
-                            "The provider may be rate-limited or temporarily unavailable."
-                    } else {
-                        "$modeLabel playback returned only a route that already failed. " +
-                            "Choose Change source or retry in a moment."
-                    }
+                    val reason = failureReason?.trim()?.takeIf { it.isNotBlank() }
+                        ?: if (refreshedSources.isEmpty()) {
+                            "$modeLabel playback could not get a different verified route. " +
+                                "The provider may be rate-limited or temporarily unavailable."
+                        } else {
+                            "$modeLabel playback returned only a route that already failed. " +
+                                "Choose Change source or retry in a moment."
+                        }
                     Log.w(TAG, "anime recovery exhausted candidate URLs for $titleId:$episodeId")
                     Toast.makeText(
                         ctx,
@@ -894,15 +897,21 @@ fun DtApp() {
                     // a search backend. Only fall into the IFrame/watch page
                     // pair after every native source has failed.
                     onPlaybackError = if (isYouTube) {
-                        { resumePositionMs ->
-                            val resume = resumePositionMs.coerceAtLeast(0L)
+                        { resumePositionMs, failureReason ->
+                            val resume = if (failureReason != null) 0L else {
+                                resumePositionMs.coerceAtLeast(0L)
+                            }
                             val next = r.fallbacks.firstOrNull()
                             if (next != null) {
                                 val nextLabel = next.serverLabel ?: "YouTube backup"
                                 Log.i(TAG, "YT native failed -> $nextLabel")
                                 Toast.makeText(
                                     ctx,
-                                    "YouTube source failed — trying $nextLabel",
+                                    if (failureReason != null) {
+                                        "Short preview skipped — trying $nextLabel"
+                                    } else {
+                                        "YouTube source failed — trying $nextLabel"
+                                    },
                                     Toast.LENGTH_SHORT,
                                 ).show()
                                 replaceTop(
@@ -914,6 +923,13 @@ fun DtApp() {
                                         titleId = r.titleId,
                                         episodeId = r.episodeId,
                                         startPositionMs = resume,
+                                    ),
+                                )
+                            } else if (failureReason != null) {
+                                replaceTop(
+                                    r.copy(
+                                        startPositionMs = 0L,
+                                        playbackFailureReason = failureReason,
                                     ),
                                 )
                             } else {
@@ -943,17 +959,25 @@ fun DtApp() {
                             r.episodeId != null &&
                             r.automaticRecoveryAttempt < MAX_ANIME_PLAYBACK_RECOVERY_ATTEMPTS
                     ) {
-                        { resumePositionMs -> refreshAnimePlayback(r, resumePositionMs) }
+                        { resumePositionMs, failureReason ->
+                            refreshAnimePlayback(r, resumePositionMs, failureReason)
+                        }
                     } else if (r.fallbacks.isNotEmpty()) {
-                        { resumePositionMs ->
-                            val resume = resumePositionMs.coerceAtLeast(0L)
+                        { resumePositionMs, failureReason ->
+                            val resume = if (failureReason != null) 0L else {
+                                resumePositionMs.coerceAtLeast(0L)
+                            }
                             val next = r.fallbacks.first()
                             val nextLabel = next.serverLabel ?: "backup server"
                             val sourceChoices = r.sourceChoices.ifEmpty { r.fallbacks }
                             Log.w(TAG, "${r.title} failed -> trying $nextLabel")
                             Toast.makeText(
                                 ctx,
-                                "Server failed — trying $nextLabel",
+                                if (failureReason != null) {
+                                    "Short preview skipped — trying $nextLabel"
+                                } else {
+                                    "Server failed — trying $nextLabel"
+                                },
                                 Toast.LENGTH_SHORT,
                             ).show()
                             // Keep the failed route out of the next candidate
@@ -1670,6 +1694,7 @@ private fun recommenderFor(
             for (bucket in source) {
                 val r = bucket.getOrNull(position) ?: continue
                 if (!kindFilter(r.kind)) continue
+                if (CatalogVisibility.isSearchOnly(r)) continue
                 if (app.contentFeedback.isDismissed(r.providerId, r.id)) continue
                 out.putIfAbsent("${r.providerId}:${r.id}", r)
                 if (out.size >= 24) return

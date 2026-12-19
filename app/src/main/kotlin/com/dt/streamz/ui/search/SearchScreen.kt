@@ -50,6 +50,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.dt.streamz.data.FavoriteEntry
 import com.dt.streamz.data.FavoritesStore
+import com.dt.streamz.data.CatalogVisibility
 import com.dt.streamz.data.MediaKind
 import com.dt.streamz.data.SearchResult
 import com.dt.streamz.scraper.Provider
@@ -201,7 +202,9 @@ fun SearchScreen(
                 runQuery(text)
                 editorOpen = false
             },
-            suggestionsProvider = suggestProvider?.let { p -> { q -> p.suggest(q) } },
+            suggestionsProvider = suggestProvider?.let { p -> { q ->
+                p.suggest(q).filter { label -> CatalogVisibility.isSuggestionVisible(q, label) }
+            } },
             recentSearches = recentSearches,
         )
     }

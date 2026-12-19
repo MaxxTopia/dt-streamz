@@ -3,6 +3,7 @@ package com.dt.streamz.ui.search
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.dt.streamz.data.CatalogVisibility
 import com.dt.streamz.data.SearchResult
 import com.dt.streamz.data.mergeCatalogSearchResults
 import com.dt.streamz.scraper.Provider
@@ -83,7 +84,10 @@ class SearchViewModel(
                 .map { p -> async { runCatching { p.search(q) } } }
                 .awaitAll()
             val merged = mergeCatalogSearchResults(
-                outcomes.mapNotNull { it.getOrNull() }.flatten().filter(resultFilter),
+                CatalogVisibility.filterExplicitSearch(
+                    q,
+                    outcomes.mapNotNull { it.getOrNull() }.flatten().filter(resultFilter),
+                ),
             )
             // Distinguish "nobody had a match" (Loaded, empty -> "No results")
             // from "every source errored" (Error -> tells the user it's a

@@ -54,6 +54,7 @@ fun SettingsScreen(remoteConfig: ScraperConfig = ScraperConfig()) {
     var blockerEnabled by remember { mutableStateOf(app.hostBlocker.enabled()) }
     var telemetryEnabled by remember { mutableStateOf(com.dt.streamz.diag.Telemetry.isEnabled()) }
     var personalizeEnabled by remember { mutableStateOf(app.interests.isEnabled()) }
+    var learningPaused by remember { mutableStateOf(app.interests.isLearningPaused()) }
     var videoQuality by remember { mutableStateOf(app.playbackPrefs.quality()) }
     var debugLogOpen by remember { mutableStateOf(false) }
 
@@ -154,6 +155,27 @@ fun SettingsScreen(remoteConfig: ScraperConfig = ScraperConfig()) {
         )
         add(
             SettingItem(
+                title = "Pause For You learning",
+                subtitle = if (learningPaused)
+                    "ON · new searches and watches will not change For You or YouTube recommendations. Your existing profile stays intact."
+                else
+                    "OFF · eligible searches and watches can improve For You on this device. Turn ON for a private one-off session.",
+                action = {
+                    val next = !learningPaused
+                    app.interests.setLearningPaused(next)
+                    app.youtubeInterests.setLearningPaused(next)
+                    learningPaused = next
+                    Toast.makeText(
+                        ctx,
+                        if (next) "For You learning paused" else "For You learning resumed",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                actionLabel = "Toggle",
+            ),
+        )
+        add(
+            SettingItem(
                 title = "Clear what the app has learned",
                 subtitle = "Wipe the on-device interest history (searches + watches). Recommendations reset to the generic mix.",
                 action = {
@@ -222,7 +244,7 @@ fun SettingsScreen(remoteConfig: ScraperConfig = ScraperConfig()) {
                                 "Downloading ${update.tagName}…",
                                 Toast.LENGTH_SHORT,
                             ).show()
-                            val ok = ApkInstaller.downloadAndInstall(ctx, update.apkUrl)
+                            val ok = ApkInstaller.downloadAndInstall(ctx, update)
                             if (!ok) Toast.makeText(
                                 ctx,
                                 "Couldn't install — check REQUEST_INSTALL_PACKAGES in system settings",
@@ -256,7 +278,7 @@ fun SettingsScreen(remoteConfig: ScraperConfig = ScraperConfig()) {
             SettingItem(
                 title = "Auto error reports",
                 subtitle = if (telemetryEnabled)
-                    "ON · failed streams are reported automatically so dead sources can be fixed. No viewing data."
+                    "ON · anonymous provider failures only. No titles, searches, episodes, or URLs."
                 else
                     "OFF · nothing is sent. Use 'View debug log' + screenshot to report issues instead.",
                 action = {
@@ -283,7 +305,7 @@ fun SettingsScreen(remoteConfig: ScraperConfig = ScraperConfig()) {
         add(
             SettingItem(
                 title = "Send debug log to cloud",
-                subtitle = "Upload the last ${DebugLog.snapshot().size} log lines for remote diagnosis. Failure trace only — no viewing data. Do this right after a stream/anime/movie fails.",
+                subtitle = "Upload a redacted failure summary for remote diagnosis. Titles, searches, episodes, and URLs are removed.",
                 action = {
                     val snapshot = DebugLog.snapshot()
                     if (snapshot.isEmpty()) {

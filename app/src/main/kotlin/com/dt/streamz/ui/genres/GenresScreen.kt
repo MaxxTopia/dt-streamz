@@ -23,6 +23,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.dt.streamz.data.ContinueWatchingStore
 import com.dt.streamz.data.CANONICAL_ANILIST_PROVIDER_ID
+import com.dt.streamz.data.CatalogVisibility
 import com.dt.streamz.data.FavoriteEntry
 import com.dt.streamz.data.FavoritesStore
 import com.dt.streamz.data.MediaKind
@@ -84,7 +85,7 @@ fun GenresScreen(
 
     val genreRows = remember(allResults, vidSrc) {
         GENRES.mapNotNull { genre ->
-            val titles = allResults.filter { result ->
+            val titles = CatalogVisibility.filterBrowse(allResults).filter { result ->
                 when (genre) {
                     "Anime" -> result.kind == MediaKind.Anime &&
                         result.providerId == CANONICAL_ANILIST_PROVIDER_ID

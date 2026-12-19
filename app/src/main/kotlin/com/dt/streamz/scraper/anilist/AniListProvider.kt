@@ -82,7 +82,7 @@ class AniListProvider : Provider {
         val normalizedQuery = query.trim()
             .replace(Regex("(?i)streetfighter"), "street fighter")
         val data = graphql(SEARCH_Q, """{"s":${normalizedQuery.q()}}""") ?: run {
-            DebugLog.w(TAG, "search($query) null (AniList unreachable)")
+            DebugLog.w(TAG, "search(len=${query.trim().length}) null (AniList unreachable)")
             val q = normalizedQuery.lowercase()
             if (q.contains("naruto") || q.contains("shippuden")) {
                 return@withContext listOf(NARUTO_FALLBACK_RESULT)
@@ -106,7 +106,7 @@ class AniListProvider : Provider {
         currentSeasonSearchResults(normalizedQuery).asReversed().forEach { result ->
             if (out.none { it.id == result.id }) out.add(0, result)
         }
-        DebugLog.i(TAG, "search($query) -> ${out.size} anime")
+        DebugLog.i(TAG, "search(len=${normalizedQuery.length}) -> ${out.size} anime")
         out
     }
 

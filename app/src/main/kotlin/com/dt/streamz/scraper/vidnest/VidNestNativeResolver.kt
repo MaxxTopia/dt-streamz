@@ -52,6 +52,11 @@ object VidNestNativeResolver {
         "prime",
         "zeta",
         "lamda",
+        // FlixHQ is part of the documented movie/TV backend contract. Keep
+        // it at the end until an Android-TV native canary proves its media
+        // shape; Blue VOD is the existing lamda/Ophim route, not a separate
+        // failure domain.
+        "flixhq",
     )
 
     // Gogo/MegaVid is currently the fastest title-bound anime HLS edge;
@@ -105,11 +110,31 @@ object VidNestNativeResolver {
         val failureReason: String? = null,
     )
 
+    /**
+     * Native movie/TV resolution also carries an incident signal. A shared
+     * resolver outage must not fall through to an unverified WebView wrapper:
+     * that only replaces a clear provider error with an ad/extension page.
+     */
+    data class MovieTvResolution(
+        val source: StreamSource? = null,
+        val failureReason: String? = null,
+        val suppressUnverifiedFallback: Boolean = false,
+    )
+
     suspend fun resolveMovie(tmdbId: String): StreamSource? =
-        resolve("movie", tmdbId, null, null)
+        resolveMovieWithReason(tmdbId).source
+
+    suspend fun resolveMovieWithReason(tmdbId: String): MovieTvResolution =
+        resolveWithReason("movie", tmdbId, null, null)
 
     suspend fun resolveTv(tmdbId: String, season: String, episode: String): StreamSource? =
-        resolve("tv", tmdbId, season, episode)
+        resolveTvWithReason(tmdbId, season, episode).source
+
+    suspend fun resolveTvWithReason(
+        tmdbId: String,
+        season: String,
+        episode: String,
+    ): MovieTvResolution = resolveWithReason("tv", tmdbId, season, episode)
 
     suspend fun resolveAnime(
         anilistId: String,
@@ -252,32 +277,74 @@ object VidNestNativeResolver {
         )
     }
 
-    private suspend fun resolve(
+    private suspend fun resolveWithReason(
         kind: String,
         tmdbId: String,
         season: String?,
         episode: String?,
-    ): StreamSource? = withContext(Dispatchers.IO) {
-        if (nativeResolutionPaused()) return@withContext null
-        if (!tmdbId.matches(Regex("\\d+"))) return@withContext null
+    ): MovieTvResolution = withContext(Dispatchers.IO) {
+        if (nativeResolutionPaused()) {
+            return@withContext MovieTvResolution(
+                failureReason = nativePauseReason(),
+                suppressUnverifiedFallback = true,
+            )
+        }
+        if (!tmdbId.matches(Regex("\\d+"))) {
+            return@withContext MovieTvResolution(
+                failureReason = "The title's verified playback id is invalid.",
+            )
+        }
         val deadline = System.currentTimeMillis() + PROVIDER_BUDGET_MS
+        val failures = mutableListOf<String>()
         for (provider in PROVIDERS) {
-            if (nativeResolutionPaused()) break
-            if (System.currentTimeMillis() >= deadline) break
+            if (nativeResolutionPaused()) {
+                return@withContext MovieTvResolution(
+                    failureReason = nativePauseReason(),
+                    suppressUnverifiedFallback = true,
+                )
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                failures += "the provider lookup exceeded its 15 second budget"
+                break
+            }
             val result = withTimeoutOrNull(PROVIDER_TIMEOUT_MS) {
                 resolveProvider(kind, tmdbId, season, episode, provider)
-            }
-            if (result != null) {
+            } ?: ProviderResolution(failureReason = "provider timed out after 8 seconds")
+            if (result.source != null) {
                 Log.i(TAG, "admitted native $kind/$tmdbId via $provider")
-                return@withContext result
+                return@withContext MovieTvResolution(source = result.source)
             }
+            if (result.sharedIncident || nativeResolutionPaused()) {
+                return@withContext MovieTvResolution(
+                    failureReason = nativePauseReason() ?: result.failureReason,
+                    suppressUnverifiedFallback = true,
+                )
+            }
+            result.failureReason?.let { failures += "$provider: $it" }
             Log.w(TAG, "native provider rejected kind=$kind id=$tmdbId provider=$provider")
         }
-        null
+        MovieTvResolution(
+            failureReason = failures.distinct().joinToString("; ").ifBlank {
+                "approved movie/TV providers returned no verified playable source"
+            },
+        )
     }
 
     private fun nativeResolutionPaused(): Boolean =
         System.currentTimeMillis() < nativePausedUntilMs
+
+    @Volatile
+    private var nativePauseMessage: String? = null
+
+    private fun nativePauseReason(): String =
+        nativePauseMessage
+            ?: "The shared movie/TV playback route is temporarily unavailable while providers recover. Retry in a moment."
+
+    private data class ProviderResolution(
+        val source: StreamSource? = null,
+        val failureReason: String? = null,
+        val sharedIncident: Boolean = false,
+    )
 
     private fun resolveProvider(
         kind: String,
@@ -285,16 +352,22 @@ object VidNestNativeResolver {
         season: String?,
         episode: String?,
         provider: String,
-    ): StreamSource? {
+    ): ProviderResolution {
         val path = if (kind == "movie") {
             "movie/$tmdbId"
         } else {
-            val safeSeason = season?.takeIf { it.matches(Regex("\\d+")) } ?: return null
-            val safeEpisode = episode?.takeIf { it.matches(Regex("\\d+")) } ?: return null
+            val safeSeason = season?.takeIf { it.matches(Regex("\\d+")) }
+                ?: return ProviderResolution(failureReason = "the season number is invalid")
+            val safeEpisode = episode?.takeIf { it.matches(Regex("\\d+")) }
+                ?: return ProviderResolution(failureReason = "the episode number is invalid")
             "tv/$tmdbId/$safeSeason/$safeEpisode"
         }
         val endpoint = "$API_BASE/$path?server=$provider"
-        val payload = getJson(endpoint) ?: return null
+        val response = getJsonWithReason(endpoint)
+        val payload = response.payload ?: return ProviderResolution(
+            failureReason = response.reason,
+            sharedIncident = response.sharedIncident,
+        )
         val candidates = candidates(payload)
         for (candidate in candidates) {
             if (!isAllowedLanguage(candidate.language)) continue
@@ -302,19 +375,23 @@ object VidNestNativeResolver {
             if (!isHls(candidate)) continue
             val relayUrl = relayUrl(candidate.url, candidate.headers)
             if (!probeHls(relayUrl)) continue
-            return StreamSource(
-                url = relayUrl,
-                kind = StreamKind.Hls,
-                quality = candidate.quality ?: "Native HLS",
-                // Provider headers belong in the relay query. Keeping them out
-                // of Media3 prevents an upstream Referer from leaking to a
-                // different host after the playlist is rewritten.
-                headers = emptyMap(),
-                captionsDefaultOn = true,
-                serverLabel = "VidNest Native · ${provider.capitalizeForLabel()}",
+            return ProviderResolution(
+                source = StreamSource(
+                    url = relayUrl,
+                    kind = StreamKind.Hls,
+                    quality = candidate.quality ?: "Native HLS",
+                    // Provider headers belong in the relay query. Keeping them out
+                    // of Media3 prevents an upstream Referer from leaking to a
+                    // different host after the playlist is rewritten.
+                    headers = emptyMap(),
+                    captionsDefaultOn = true,
+                    serverLabel = "VidNest Native · ${provider.capitalizeForLabel()}",
+                ),
             )
         }
-        return null
+        return ProviderResolution(
+            failureReason = "provider returned no verified HLS source",
+        )
     }
 
     private data class Candidate(
@@ -392,6 +469,7 @@ object VidNestNativeResolver {
     private data class JsonResponse(
         val payload: JsonObject?,
         val reason: String? = null,
+        val sharedIncident: Boolean = false,
     )
 
     private fun getJson(url: String): JsonObject? = getJsonWithReason(url).payload
@@ -410,29 +488,43 @@ object VidNestNativeResolver {
                     403, 429 -> "provider is rate-limited right now (HTTP ${response.code})"
                     else -> "provider returned HTTP ${response.code} while resolving this episode"
                 }
-                if (response.code == 503) {
-                    val incident = runCatching {
-                        Http.json.parseToJsonElement(body) as? JsonObject
-                    }.getOrNull()
-                    if (incident?.get("code").textOrNull() == "provider_playback_paused") {
-                        val retrySeconds = incident?.get("retryAfterSeconds")
-                            .textOrNull()
-                            ?.toLongOrNull()
-                            ?.coerceIn(5L, 120L)
-                            ?: 20L
-                        nativePausedUntilMs = maxOf(
-                            nativePausedUntilMs,
-                            System.currentTimeMillis() + retrySeconds * 1_000L,
-                        )
-                        Log.w(
-                            TAG,
-                            "native resolver paused by shared incident for ${retrySeconds}s",
-                        )
-                        return@use JsonResponse(
-                            payload = null,
-                            reason = "the shared playback route is temporarily paused while providers recover",
-                        )
+                val incident = runCatching {
+                    Http.json.parseToJsonElement(body) as? JsonObject
+                }.getOrNull()
+                val incidentCode = incident?.get("code").textOrNull()
+                if (incidentCode in setOf(
+                        "provider_playback_paused",
+                        "provider_circuit_open",
+                        "provider_rate_limited",
+                    )
+                ) {
+                    val retrySeconds = incident?.get("retryAfterSeconds")
+                        .textOrNull()
+                        ?.toLongOrNull()
+                        ?.coerceIn(5L, 120L)
+                        ?: 20L
+                    val pauseMessage = when (incidentCode) {
+                        "provider_playback_paused" ->
+                            "The approved movie/TV playback routes are temporarily paused while providers recover. Retry in a moment."
+                        "provider_circuit_open" ->
+                            "The shared movie/TV playback route is cooling down after provider rate limits. Retry in a moment."
+                        else ->
+                            "The movie/TV provider is temporarily rate-limited. Retry in a moment."
                     }
+                    nativePauseMessage = pauseMessage
+                    nativePausedUntilMs = maxOf(
+                        nativePausedUntilMs,
+                        System.currentTimeMillis() + retrySeconds * 1_000L,
+                    )
+                    Log.w(
+                        TAG,
+                        "native resolver paused by shared incident code=$incidentCode http=${response.code} for ${retrySeconds}s",
+                    )
+                    return@use JsonResponse(
+                        payload = null,
+                        reason = pauseMessage,
+                        sharedIncident = true,
+                    )
                 }
                 Log.w(TAG, "resolver HTTP ${response.code}")
                 return@use JsonResponse(payload = null, reason = reason)

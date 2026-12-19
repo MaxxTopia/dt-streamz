@@ -125,7 +125,7 @@ class TwitchStreamResolver(
         when (val result = searchChannelsResult(query, limit)) {
             is TwitchResult.Success -> result.value
             is TwitchResult.Failure -> {
-                Log.w(TAG, "searchChannels($query): ${result.reason}")
+                Log.w(TAG, "searchChannels(len=${query.trim().length}): ${result.reason}")
                 emptyList()
             }
         }

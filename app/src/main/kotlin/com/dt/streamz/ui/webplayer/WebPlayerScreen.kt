@@ -58,6 +58,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.tv.material3.Button
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
@@ -67,6 +69,8 @@ import com.dt.streamz.DtApplication
 import com.dt.streamz.adblock.HostBlocker
 import com.dt.streamz.data.StreamSource
 import com.dt.streamz.diag.DebugLog
+import com.dt.streamz.playback.isShortPreviewDuration
+import com.dt.streamz.playback.shortPreviewFailureMessage
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
@@ -82,6 +86,11 @@ private sealed interface LoadState {
 private data class WebProgress(
     val positionMs: Long,
     val durationMs: Long,
+)
+
+private data class PlayerProbe(
+    val signal: String,
+    val durationMs: Long = 0L,
 )
 
 // Adaptive per-mirror timeouts. The first mirror is the reliability-ranked
@@ -366,6 +375,10 @@ fun WebPlayerScreen(
     // a real media/video-ready signal arrives so a failed play() cannot turn
     // into a permanent black spinner.
     var playbackStartRequested by remember { mutableStateOf(false) }
+    // Keep the last verified short duration across mirror advances so an
+    // exhausted chain can explain that a provider returned a preview instead
+    // of hiding the useful reason behind a generic network error.
+    var lastShortPreviewDurationMs by remember(embedUrl) { mutableStateOf<Long?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var chromeClientRef by remember { mutableStateOf<FullscreenChromeClient?>(null) }
     var attempt by remember(activeUrl) { mutableStateOf(0) }
@@ -410,6 +423,7 @@ fun WebPlayerScreen(
             "retry VidNest attempt=$nextAttempt/$VIDNEST_AUTO_RETRY_COUNT reason=$reason url=${truncUrl(activeUrl)}",
         )
         attempt = nextAttempt
+        lastShortPreviewDurationMs = null
         loadState = LoadState.Loading
         blockedHosts.clear()
         webView.stopLoading()
@@ -481,6 +495,21 @@ fun WebPlayerScreen(
             delay(WEB_PROGRESS_SAVE_INTERVAL_MS)
             val webView = webViewRef ?: return@LaunchedEffect
             val progress = readWebProgress(webView) ?: continue
+            if (isShortPreviewDuration(progress.durationMs)) {
+                lastShortPreviewDurationMs = progress.durationMs
+                val reason = shortPreviewFailureMessage(progress.durationMs)
+                DebugLog.w(
+                    TAG,
+                    "rejecting short preview duration=${progress.durationMs}ms mirror=$mirrorIndex",
+                )
+                reportMirror(activeUrl, success = false)
+                if (mirrorIndex + 1 < totalMirrors) {
+                    mirrorIndex += 1
+                } else {
+                    loadState = LoadState.Failed(reason)
+                }
+                return@LaunchedEffect
+            }
             if (progress.positionMs > 0) {
                 onProgressCb(progress.positionMs, progress.durationMs)
             }
@@ -618,8 +647,24 @@ fun WebPlayerScreen(
         while (System.currentTimeMillis() < deadline) {
             delay(500)
             val wv = webViewRef ?: return@LaunchedEffect
-            val signal = probeForPlayer(wv)
+            val probe = probeForPlayer(wv)
+            val signal = probe.signal
             lastSignal = signal
+            if (isShortPreviewDuration(probe.durationMs)) {
+                lastShortPreviewDurationMs = probe.durationMs
+                val reason = shortPreviewFailureMessage(probe.durationMs)
+                DebugLog.w(
+                    TAG,
+                    "rejecting short preview duration=${probe.durationMs}ms mirror=$mirrorIndex",
+                )
+                reportMirror(activeUrl, success = false)
+                if (mirrorIndex + 1 < totalMirrors) {
+                    mirrorIndex += 1
+                } else {
+                    loadState = LoadState.Failed(reason)
+                }
+                return@LaunchedEffect
+            }
             if (signal == "media" || signal == "video-ready" || signal == "iframe-video-ready") {
                 DebugLog.i(TAG, "play confirmed mirror=$mirrorIndex via $signal")
                 pendingPlayback = false
@@ -665,8 +710,12 @@ fun WebPlayerScreen(
         } else {
             DebugLog.w(TAG, "exhausted ${totalMirrors} mirrors — last signal=$lastSignal")
             if (!isVidNestUrl(activeUrl)) DeadHostRegistry.markIfHost(activeUrl)
+            val previewNote = lastShortPreviewDurationMs?.let { durationMs ->
+                "\n\nA checked source was rejected: ${shortPreviewFailureMessage(durationMs)}"
+            }.orEmpty()
             loadState = LoadState.Failed(
                 "Couldn't play this title — none of the mirrors delivered video. " +
+                    previewNote +
                     "Two common causes: (1) the streaming mirrors are temporarily down " +
                     "or got taken offline (these sites die/move often) — try again, pick a " +
                     "different title, or use 'Choose server'; (2) the box's network DNS is " +
@@ -692,7 +741,25 @@ fun WebPlayerScreen(
             delay(500)
             if (!pendingPlayback) return@LaunchedEffect
             val wv = webViewRef ?: return@LaunchedEffect
-            val signal = probeForPlayer(wv)
+            val probe = probeForPlayer(wv)
+            val signal = probe.signal
+            if (isShortPreviewDuration(probe.durationMs)) {
+                lastShortPreviewDurationMs = probe.durationMs
+                val reason = shortPreviewFailureMessage(probe.durationMs)
+                DebugLog.w(
+                    TAG,
+                    "rejecting short preview after start duration=${probe.durationMs}ms mirror=$mirrorIndex",
+                )
+                reportMirror(activeUrl, success = false)
+                pendingPlayback = false
+                playbackStartRequested = false
+                if (mirrorIndex + 1 < totalMirrors) {
+                    mirrorIndex += 1
+                } else {
+                    loadState = LoadState.Failed(reason)
+                }
+                return@LaunchedEffect
+            }
             if (signal == "media" || signal == "video-ready" || signal == "iframe-video-ready") {
                 DebugLog.i(TAG, "play confirmed mirror=$mirrorIndex after pending start via $signal")
                 pendingPlayback = false
@@ -1007,7 +1074,16 @@ fun WebPlayerScreen(
                     chromeClientRef = chrome
                     webChromeClient = chrome
                     CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    // Third-party cookies are not needed for our player
+                    // controls and let unrelated embeds carry tracking state
+                    // across domains. Keep the embed session first-party only.
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                    setDownloadListener { _, _, _, _, _ ->
+                        // Provider pages must never hand arbitrary downloads
+                        // to the box. Media is loaded as a WebView resource;
+                        // download prompts are treated as an unsafe redirect.
+                        DebugLog.w(TAG, "blocked WebView download request")
+                    }
                     isFocusable = true
                     isFocusableInTouchMode = true
                     requestFocus()
@@ -1102,6 +1178,7 @@ fun WebPlayerScreen(
                     webViewRef?.let { wv ->
                         wv.stopLoading()
                         blockedHosts.clear()
+                        lastShortPreviewDurationMs = null
                         mirrorIndex = 0
                         loadState = LoadState.Loading
                         pendingPlayback = false
@@ -1151,6 +1228,7 @@ fun WebPlayerScreen(
                     DebugLog.i(TAG, "user reconnect — reloading mirror=$mirrorIndex")
                     controlsVisible = false
                     blockedHosts.clear()
+                    lastShortPreviewDurationMs = null
                     loadState = LoadState.Loading
                     pendingPlayback = false
                     playbackStartRequested = false
@@ -1685,26 +1763,40 @@ private fun readWebProgressAsync(webView: WebView, onProgress: (WebProgress) -> 
  *     content, just URLs/timings), so this works through the
  *     vidsrc -> vsembed -> cloudnestra iframe chain.
  *
- * Returns one of: "media" (real playback confirmed by network traffic),
- * "video-ready" / "iframe-video-ready" (a DOM-side player has metadata and
- * can play), "video-pending" (a player tag exists but its media has not
- * loaded), "iframe-cross-origin" (a wrapper we cannot inspect), or "none".
+ * Returns a [PlayerProbe] with one of these signals: "media" (real playback
+ * confirmed by network traffic), "video-ready" / "iframe-video-ready" (a
+ * DOM-side player has metadata and can play), "video-pending" (a player tag
+ * exists but its media has not loaded), "iframe-cross-origin" (a wrapper we
+ * cannot inspect), or "none". When the DOM exposes a finite duration, it is
+ * returned in milliseconds so short previews can be rejected consistently
+ * with native ExoPlayer routes.
  *
  * Caller decides what to accept. Strong gate = require "media".
  */
-private suspend fun probeForPlayer(webView: WebView): String {
+private suspend fun probeForPlayer(webView: WebView): PlayerProbe {
     val js = """
         (function(){
+          function result(signal, durationMs) {
+            var duration = Number(durationMs);
+            return signal + '|' + (isFinite(duration) && duration > 0 ?
+              Math.round(duration) : 0);
+          }
+
           // Resource Timing tells us if any media segment has been fetched.
           // Cross-origin entries are visible by URL — perfect for the
           // vidsrc -> cloudnestra iframe chain where we can't poke into
-          // contentDocument but CAN see the network it fired.
+          // contentDocument but CAN see the network it fired. Keep this as a
+          // hint until after the DOM probe so a readable <video> duration can
+          // reject a short preview instead of being hidden by a generic
+          // "media" result.
+          var sawMedia = false;
           try {
             var entries = (performance.getEntriesByType('resource') || []);
             for (var i = 0; i < entries.length; i++) {
               var name = entries[i].name || '';
               if (/\.(m3u8|ts|mp4|m4s|webm|aac|key)(\?|$)/i.test(name)) {
-                return 'media';
+                sawMedia = true;
+                break;
               }
             }
           } catch (e) {}
@@ -1722,7 +1814,7 @@ private suspend fun probeForPlayer(webView: WebView): String {
                 bodyText.indexOf('not found') >= 0 ||
                 bodyText.indexOf('server returned') >= 0 ||
                 bodyText.indexOf('failed to load from') >= 0)) {
-              return 'vidnest-error';
+              return result('vidnest-error', 0);
             }
           } catch (e) {}
 
@@ -1736,7 +1828,10 @@ private suspend fun probeForPlayer(webView: WebView): String {
                 var v = media[m];
                 var duration = Number(v.duration);
                 if (v.readyState >= 2 || (isFinite(duration) && duration > 0)) {
-                  return nested ? 'iframe-video-ready' : 'video-ready';
+                  return result(
+                    nested ? 'iframe-video-ready' : 'video-ready',
+                    isFinite(duration) && duration > 0 ? duration * 1000 : 0
+                  );
                 }
               }
               var frames = root.querySelectorAll('iframe');
@@ -1758,19 +1853,33 @@ private suspend fun probeForPlayer(webView: WebView): String {
           }
           var inspected = inspect(document, false);
           if (inspected) return inspected;
-          if (sawCrossOrigin) return 'iframe-cross-origin';
-          if (sawVideo) return 'video-pending';
-          return 'none';
+          if (sawMedia) return result('media', 0);
+          if (sawCrossOrigin) return result('iframe-cross-origin', 0);
+          if (sawVideo) return result('video-pending', 0);
+          return result('none', 0);
         })();
     """.trimIndent()
-    val result = kotlinx.coroutines.suspendCancellableCoroutine<String> { cont ->
+    val raw = kotlinx.coroutines.suspendCancellableCoroutine<String> { cont ->
         webView.post {
             webView.evaluateJavascript(js) { value ->
-                cont.resumeWith(Result.success(value ?: "\"none\""))
+                cont.resumeWith(Result.success(value ?: "\"none|0\""))
             }
         }
     }
-    return result.removeSurrounding("\"")
+    return parsePlayerProbe(raw)
+}
+
+private fun parsePlayerProbe(raw: String?): PlayerProbe {
+    val value = raw?.trim()?.removeSurrounding("\"").orEmpty()
+    if (value.isBlank()) return PlayerProbe("none")
+    val parts = value.split('|', limit = 2)
+    return PlayerProbe(
+        signal = parts.firstOrNull().orEmpty().ifBlank { "none" },
+        durationMs = parts.getOrNull(1)
+            ?.toLongOrNull()
+            ?.coerceAtLeast(0L)
+            ?: 0L,
+    )
 }
 
 @Composable
@@ -1792,8 +1901,20 @@ private fun ErrorOverlay(
         modifier = Modifier
             .fillMaxSize()
             // Never leave a failed embed/ad wall visible behind the error
-            // message. A failed mirror is a clean, opaque app state.
-            .background(Color.Black),
+            // message. A failed mirror is a clean, opaque app state. Consume
+            // pointer input at the final pass too: the WebView is still in
+            // the composition behind this Box until the user chooses an
+            // action, and an air-mouse click must not land on provider HTML.
+                .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Final)
+                            .changes
+                            .forEach { it.consume() }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -1843,7 +1964,14 @@ private fun WebView.configureForEmbedPlayback() {
         mediaPlaybackRequiresUserGesture = false
         loadWithOverviewMode = true
         useWideViewPort = true
-        mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        allowFileAccess = false
+        allowContentAccess = false
+        @Suppress("DEPRECATION")
+        run {
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+        }
         userAgentString = DESKTOP_UA
         javaScriptCanOpenWindowsAutomatically = false
         // Keep the single-window contract explicit. onCreateWindow also
@@ -1984,6 +2112,10 @@ private class EmbedWebViewClient(
             return true
         }
         if (scheme != "http" && scheme != "https") return true
+        if (scheme == "http") {
+            DebugLog.w(TAG, "blocked cleartext navigation host=${url.host?.lowercase() ?: "unknown"}")
+            return true
+        }
 
         // Intercept top-level main frame navigation hijacks (e.g. ad popups redirecting to investing pages)
         if (request.isForMainFrame) {
@@ -2006,13 +2138,18 @@ private class EmbedWebViewClient(
         request: WebResourceRequest,
     ): WebResourceResponse? {
         val url = request.url ?: return null
+        if (url.scheme.equals("http", ignoreCase = true)) {
+            DebugLog.w(TAG, "blocked cleartext resource host=${url.host?.lowercase() ?: "unknown"}")
+            onResourceBlocked(url.host?.lowercase().orEmpty())
+            return blockedResourceResponse()
+        }
         val host = url.host?.lowercase() ?: return null
         val path = url.path.orEmpty()
         // This boundary remains active even when the normal adblock setting is
         // off. It prevents known explicit hosts and paths from becoming a
         // playable subresource or redirect inside an otherwise valid mirror.
         if (isUnsafeRequest(host, path)) {
-            DebugLog.w(TAG, "blocked unsafe request host=$host path=$path")
+            DebugLog.w(TAG, "blocked unsafe request host=$host")
             onResourceBlocked(host)
             return blockedResourceResponse()
         }
@@ -2038,7 +2175,7 @@ private class EmbedWebViewClient(
             // times. Keep a diagnostic hint, but do not turn the debug ring
             // and logcat into playback work themselves.
             if (blockedHostsLogged.add(host)) {
-                DebugLog.d(TAG, "blocked $host path=$path main=$main")
+                DebugLog.d(TAG, "blocked $host main=$main")
             }
             onResourceBlocked(host)
             return blockedResourceResponse()
@@ -2196,9 +2333,17 @@ private fun pointerIconFor(ctx: Context, hidden: Boolean): android.view.PointerI
         if (hidden) android.view.PointerIcon.TYPE_NULL else android.view.PointerIcon.TYPE_ARROW,
     )
 
-/** Shortens a URL for the in-app debug log so screenshots stay readable. */
-private fun truncUrl(url: String, max: Int = 90): String =
-    if (url.length <= max) url else url.take(max - 1) + "…"
+/**
+ * Returns only the origin for diagnostics. Search terms, title slugs, IDs,
+ * query parameters, and redirect tokens must never enter the debug ring or a
+ * user-initiated debug upload.
+ */
+private fun truncUrl(url: String, max: Int = 90): String {
+    val parsed = runCatching { Uri.parse(url) }.getOrNull()
+    val scheme = parsed?.scheme ?: return "<invalid-url>"
+    val host = parsed.host ?: return "$scheme://<no-host>"
+    return "$scheme://${host.lowercase()}".take(max)
+}
 
 private fun defaultReferer(embedUrl: String): String {
     val uri = runCatching { Uri.parse(embedUrl) }.getOrNull()

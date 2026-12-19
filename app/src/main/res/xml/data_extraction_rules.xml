@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <cloud-backup />
-    <device-transfer />
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <!-- Do not copy search/watch data to cloud backup. -->
+        <exclude domain="root" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <!-- Do not transfer search/watch data to another device. -->
+        <exclude domain="root" path="." />
+    </device-transfer>
 </data-extraction-rules>

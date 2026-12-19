@@ -27,6 +27,7 @@ class UpdateChecker(
     data class Update(
         val tagName: String,
         val apkUrl: String,
+        val expectedSha256: String,
         val releaseNotes: String?,
     )
 
@@ -59,12 +60,32 @@ class UpdateChecker(
         } ?: return@withContext null
         val apkUrl = apkAsset.jsonObject["browser_download_url"]?.jsonPrimitive?.contentOrNull
             ?: return@withContext null
+        if (!isTrustedReleaseUrl(apkUrl)) {
+            Log.w(TAG, "releases/latest returned an untrusted APK URL")
+            return@withContext null
+        }
+        val expectedSha256 = apkAsset.jsonObject["digest"]?.jsonPrimitive?.contentOrNull
+            ?.removePrefix("sha256:")
+            ?.takeIf { it.matches(SHA256_PATTERN) }
+            ?.lowercase()
+        if (expectedSha256 == null) {
+            // A release without a digest must not reach the installer. This
+            // keeps a compromised asset or a truncated download from becoming
+            // an installable APK.
+            Log.w(TAG, "APK asset has no valid SHA-256 digest; refusing update")
+            return@withContext null
+        }
 
         val latest = normalize(tag)
         val current = normalize(BuildConfig.VERSION_NAME)
         if (compare(latest, current) > 0) {
             Log.i(TAG, "update available: $tag (current ${BuildConfig.VERSION_NAME})")
-            Update(tagName = tag, apkUrl = apkUrl, releaseNotes = notes)
+            Update(
+                tagName = tag,
+                apkUrl = apkUrl,
+                expectedSha256 = expectedSha256,
+                releaseNotes = notes,
+            )
         } else {
             Log.i(TAG, "up to date ($tag vs ${BuildConfig.VERSION_NAME})")
             null
@@ -85,9 +106,19 @@ class UpdateChecker(
         return 0
     }
 
+    private fun isTrustedReleaseUrl(value: String): Boolean {
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        val path = uri.path.orEmpty()
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            host == "github.com" &&
+            path.contains("/releases/download/")
+    }
+
     companion object {
         private const val TAG = "UpdateChecker"
         private const val DEFAULT_OWNER = "dtman-gif"
         private const val DEFAULT_REPO = "dt-streamz"
+        private val SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
     }
 }

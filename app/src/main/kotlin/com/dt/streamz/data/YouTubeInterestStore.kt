@@ -28,9 +28,11 @@ data class YouTubeWatchEntry(
  * Movies / shows / anime never reach this store, so they can't drift the
  * YouTube recommendations or anything else on YouTube.
  *
- * Everything stays in SharedPreferences on the box; there's no account and it
- * can be turned off or wiped from Settings (shares the one personalisation
- * toggle with [InterestStore]). Search signals are time-decayed (14-day
+ * The signal store stays in SharedPreferences on the box; there's no account
+ * or uploaded profile, and it can be turned off or wiped from Settings (it
+ * shares the one personalisation toggle with [InterestStore]). When a grid is
+ * refreshed, derived seeds can still be sent as ordinary provider requests,
+ * subject to normal HTTPS privacy. Search signals are time-decayed (14-day
  * half-life) so the grid tracks what you're into lately; watch IDs are kept in
  * recency order so the freshest watches drive the strongest recommendations.
  */
@@ -42,6 +44,13 @@ class YouTubeInterestStore(context: Context) {
 
     fun setEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+    }
+
+    /** Temporarily stop adding new YouTube searches/watches to recommendations. */
+    fun isLearningPaused(): Boolean = prefs.getBoolean(KEY_LEARNING_PAUSED, false)
+
+    fun setLearningPaused(paused: Boolean) {
+        prefs.edit().putBoolean(KEY_LEARNING_PAUSED, paused).apply()
     }
 
     fun hasData(): Boolean =
@@ -59,7 +68,7 @@ class YouTubeInterestStore(context: Context) {
 
     /** A search the user ran in the YouTube tab. */
     fun recordSearch(query: String) {
-        if (!isEnabled()) return
+        if (!isEnabled() || isLearningPaused()) return
         val clean = query.replace('\t', ' ').replace('\n', ' ').trim()
         if (clean.length < 2) return
         val rows = (readRows(KEY_SEARCHES) + Row(System.currentTimeMillis(), clean)).takeLast(MAX_SEARCHES)
@@ -72,25 +81,29 @@ class YouTubeInterestStore(context: Context) {
         val clean = videoId.trim()
         if (clean.length < 6) return
         val now = System.currentTimeMillis()
-        // Drop any prior occurrence so the newest watch floats to the end and
-        // the list stays distinct without growing unbounded on re-watches.
-        val rows = (readRows(KEY_WATCHES).filter { it.text != clean } + Row(now, clean))
-            .takeLast(MAX_WATCHES)
-        write(KEY_WATCHES, rows)
         val cleanTitle = title
             ?.replace('\t', ' ')
             ?.replace('\n', ' ')
             ?.trim()
             ?.take(140)
             .orEmpty()
-        if (cleanTitle.length >= 3) {
-            val titleRows = (
-                readRows(KEY_WATCH_TITLES).filter {
-                    it.text.substringBefore('|') != clean
-                } + Row(now, "$clean|$cleanTitle")
-            ).takeLast(MAX_WATCH_TITLES)
-            write(KEY_WATCH_TITLES, titleRows)
+        if (!isLearningPaused()) {
+            // Drop any prior occurrence so the newest watch floats to the end
+            // and the list stays distinct without growing on re-watches.
+            val rows = (readRows(KEY_WATCHES).filter { it.text != clean } + Row(now, clean))
+                .takeLast(MAX_WATCHES)
+            write(KEY_WATCHES, rows)
+            if (cleanTitle.length >= 3) {
+                val titleRows = (
+                    readRows(KEY_WATCH_TITLES).filter {
+                        it.text.substringBefore('|') != clean
+                    } + Row(now, "$clean|$cleanTitle")
+                ).takeLast(MAX_WATCH_TITLES)
+                write(KEY_WATCH_TITLES, titleRows)
+            }
         }
+        // A paused learning session still keeps local Continue Watching/resume
+        // state working; it only suppresses recommendation signals above.
         upsertWatchEntry(clean, cleanTitle, poster)
     }
 
@@ -264,6 +277,7 @@ class YouTubeInterestStore(context: Context) {
     companion object {
         private const val PREFS = "yt_interests"
         private const val KEY_ENABLED = "enabled"
+        private const val KEY_LEARNING_PAUSED = "learning_paused"
         private const val KEY_SEARCHES = "searches"
         private const val KEY_WATCHES = "watches"
         private const val KEY_WATCH_TITLES = "watch_titles"

@@ -68,7 +68,7 @@ fun UpdateChip(update: UpdateChecker.Update?) {
             installing = true
             scope.launch {
                 Toast.makeText(ctx, "Downloading ${update.tagName}…", Toast.LENGTH_SHORT).show()
-                val ok = ApkInstaller.downloadAndInstall(ctx, update.apkUrl)
+                val ok = ApkInstaller.downloadAndInstall(ctx, update)
                 if (!ok) {
                     Toast.makeText(
                         ctx,

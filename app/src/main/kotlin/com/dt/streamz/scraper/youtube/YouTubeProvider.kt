@@ -185,7 +185,7 @@ class YouTubeProvider(
             }
             if (out.isNotEmpty()) return@withContext out
         }
-        DebugLog.i(TAG, "InnerTube search($query) empty/null — falling back to Piped")
+        DebugLog.i(TAG, "InnerTube search(len=${query.trim().length}) empty/null — falling back to Piped")
 
         // Tier 1: Piped search. We DON'T blanket-promote every live stream —
         // that buries the relevant video under random live results. Instead we
@@ -200,7 +200,7 @@ class YouTubeProvider(
             }
             return@withContext (searchedLive + rest).map { it.toSearchResult() }
         }
-        DebugLog.i(TAG, "Piped search($query) empty/null — falling back to NewPipeExtractor")
+        DebugLog.i(TAG, "Piped search(len=${query.trim().length}) empty/null — falling back to NewPipeExtractor")
 
         // Tier 2: NewPipeExtractor search.
         runCatching {
@@ -214,7 +214,7 @@ class YouTubeProvider(
                     channelMatchesQuery(query, it.uploaderName)
             }
             (searchedLive + rest).map { it.toSearchResult() }
-        }.onFailure { DebugLog.w(TAG, "NewPipe search($query) failed", it) }.getOrDefault(emptyList())
+        }.onFailure { DebugLog.w(TAG, "NewPipe search(len=${query.trim().length}) failed", it) }.getOrDefault(emptyList())
     }
 
     /**

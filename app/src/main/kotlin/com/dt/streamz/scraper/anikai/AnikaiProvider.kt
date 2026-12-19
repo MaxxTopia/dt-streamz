@@ -80,22 +80,22 @@ class AnikaiProvider(
         // Bounded by SEARCH_RENDER_BUDGET_MS so a slow/blocked render can't
         // stall the unified Search tab (which awaits every provider together).
         val r = resolver ?: run {
-            DebugLog.w(TAG, "search($query) no resolver wired")
+            DebugLog.w(TAG, "search(len=${query.trim().length}) no resolver wired")
             return@withContext emptyList()
         }
         val encoded = java.net.URLEncoder.encode(query, "UTF-8")
         val url = "$SITE/browser?keyword=$encoded"
-        DebugLog.i(TAG, "search($query) rendering $url")
+        DebugLog.i(TAG, "search(len=${query.trim().length}) rendering")
         val html = kotlinx.coroutines.withTimeoutOrNull(SEARCH_RENDER_BUDGET_MS) {
             r.renderHtml(url, settleMs = 2_500L)
         }
         if (html == null) {
-            DebugLog.w(TAG, "search($query) render null (>${SEARCH_RENDER_BUDGET_MS}ms / CF / dead host)")
+            DebugLog.w(TAG, "search(len=${query.trim().length}) render null (>${SEARCH_RENDER_BUDGET_MS}ms / CF / dead host)")
             return@withContext emptyList()
         }
         val parsed = parseSearchHtml(html)
-        DebugLog.i(TAG, "search($query) rendered ${html.length}B -> ${parsed.size} items")
-        if (parsed.isEmpty()) DebugLog.w(TAG, "search($query) 0 items — .aitem markup likely changed")
+        DebugLog.i(TAG, "search(len=${query.trim().length}) rendered ${html.length}B -> ${parsed.size} items")
+        if (parsed.isEmpty()) DebugLog.w(TAG, "search(len=${query.trim().length}) 0 items — .aitem markup likely changed")
         parsed
     }
 

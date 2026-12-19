@@ -1421,3 +1421,315 @@ normal buffering without being ejected, and capture the exact episode/source
 if the native rate-limit fallback takes too long or any provider returns a
 playback error. Physical-box playback, audio/subtitle selection, and remote
 focus remain Diggy-owned acceptance gates; the emulator does not prove them.
+
+## 2026-12-18 Minimum playable duration admission (working tree)
+
+This pass addresses the report that a movie route opened a one-minute preview
+instead of the full title. The app now treats a finite, on-demand source under
+five minutes as an unusable preview, walks to the next ordered same-language
+source when one exists, and surfaces the exact measured duration when the
+candidate chain is exhausted. Live streams and provider routes that do not
+expose a duration remain eligible; rejecting an unknown duration would break
+legitimate live or opaque cross-origin playback.
+
+### Changes
+
+- Added one shared five-minute policy and exact `m:ss` failure message for
+  native Media3 routes and WebView routes whose HTML5 media element exposes a
+  duration.
+- Native preview rejection stops the player before playback and hands the
+  route reason through the existing fallback chain, so Retry/Back/Choose
+  server remain reachable instead of a dead player retaining focus.
+- WebView probing now preserves the readable media duration alongside its
+  existing media/player signal and checks it before accepting a mirror. The
+  last rejected duration is retained across mirror advances for a useful
+  exhausted-chain message.
+- The WebView probe still cannot inspect a cross-origin iframe's internal
+  `video.duration`; those providers remain an explicit unknown-duration gate,
+  not a false claim that every opaque preview has been blocked.
+
+### Verification and release state
+
+- Passed in the isolated worktree: `:app:testDebugUnitTest`,
+  `:app:lintDebug`, `:app:assembleDebug`, `:app:assembleRelease`, and
+  `git diff --check`. Existing Media3/WebView deprecation warnings remain;
+  no new lint errors were reported.
+- Installed the debug APK on the API-30 `Television_1080p` emulator and
+  launched `com.dt.streamz.debug/com.dt.streamz.MainActivity` successfully
+  with no fatal app exception in the sampled logcat. No playback provider test
+  was claimed from this launch check.
+- Release state: local working-tree change based on released v0.4.124.
+  Version, commit, tag, push, deployment, and publication were intentionally
+  not changed. The physical VSeeBox still needs the user-owned acceptance
+  test for a real provider preview, source fallback, and controller focus.
+
+### Best next move
+
+Install this debug build on the physical VSeeBox and open the reported
+Spider-Man route. Confirm that a one-minute source is skipped, a five-minute
+or longer source can play, and an exhausted chain says exactly why. If the
+provider hides duration behind a cross-origin iframe, capture the title and
+source label; that is the remaining evidence needed for a provider-specific
+admission rule rather than guessing from URL or content length.
+
+## 2026-12-18 ISP visibility and paused recommendation learning (working tree)
+
+The user clarified that the privacy question concerns the internet service
+provider, not the streaming source. Normal HTTPS generally keeps exact title,
+episode, search text, and media contents out of the ISP's view. The ISP can
+still see the app's public connection IP, destination domains/IPs, timing, and
+traffic volume; DNS configuration and any non-HTTPS provider route can expose
+more, and traffic patterns can sometimes allow an inference. A VPN moves the
+destination visibility from the ISP to the VPN operator and may add buffering;
+it is not an in-app guarantee.
+
+The app's recommendation signals remain local and account-free, but derived
+recommendation searches still travel to providers like normal searches. Added
+the TV-friendly Settings toggle `Pause For You learning`. While enabled, new
+movie/show/anime searches and watches no longer update the cross-app For You
+profile, and YouTube searches/watches no longer update the YouTube profile.
+Existing learned data remains intact, and YouTube local Continue Watching/resume
+state continues to work while learning is paused. The explicit global
+`Personalized recommendations` switch and `Clear what the app has learned`
+remain unchanged.
+
+### Verification and release state
+
+- Passed in the isolated worktree after the privacy change:
+  `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`,
+  `:app:assembleRelease`, and `git diff --check`.
+- The debug APK was rebuilt successfully. The API-30 emulator showed the new
+  Settings row, accepted a toggle to ON, displayed the paused-learning copy,
+  and was restored to OFF. This is emulator UI proof only; the toggle has not
+  been physically exercised with the VSeeBox remote yet.
+- Release state: local working-tree change based on released v0.4.124.
+  No version bump, commit, tag, push, deployment, or publication was made for
+  this pass.
+
+### Best next move
+
+Install the rebuilt debug APK on the physical VSeeBox, navigate to Settings
+with the remote, toggle `Pause For You learning` on, watch a one-off title,
+return to Settings, and confirm the toggle remains on and Continue Watching
+still resumes. Separately, verify the exact provider route schemes if a
+stronger ISP privacy guarantee is needed; the app cannot hide destination
+domains from an ISP without a VPN or equivalent network layer.
+
+## 2026-12-18 Search-only catalog visibility (working tree)
+
+The catalog now treats sensitive or low-confidence movie/show titles as
+search-only records. They are omitted from Home, the hero, For You, curated
+and provider browse rows, Genres, and Random Pick. An explicit search can
+surface one only when the query is an exact or close multi-word title match;
+one broad word such as "bikini" or "girls" is not enough. Type-ahead labels
+use the same gate. The policy is shared at the search and UI boundaries so a
+stale provider response cannot leak the record into a discovery shelf.
+
+This is a discovery/privacy boundary, not a playback admission bypass. A
+search-only result still needs the normal canonical identity, duration, route,
+and playable-source checks. Titles that have no trusted playable identity are
+not hard-coded into the app merely to make search look fuller, and no provider
+popups or redirects are opened by the check.
+
+### Verification and release state
+
+- Added `CatalogVisibility` plus unit coverage for sensitive-title hiding,
+  close-wording search admission, broad-query rejection, type-ahead filtering,
+  and ordinary-title pass-through.
+- Passed in the isolated worktree after this change:
+  `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`,
+  `:app:assembleRelease`, and `git diff --check`.
+- Local APKs were rebuilt in both debug and release variants. No emulator,
+  physical VSeeBox, or SuperBox remote acceptance was claimed for this UI
+  policy pass.
+- Release state: local working-tree change based on released v0.4.124. No
+  version bump, commit, tag, push, deployment, or publication was made.
+
+### Best next move
+
+Install the debug APK on the emulator or physical box and verify that Home and
+For You do not show the search-only shelf, that a broad one-word query stays
+clean, and that an exact/close title query keeps D-pad focus and opens only a
+provider-backed playable result. If a title appears only as an unplayable
+preview or redirect page, keep it hidden and fix the provider identity rather
+than weakening this gate.
+
+## 2026-12-18 Search-only title and blocker emulator acceptance (working tree)
+
+The screenshot-title classifier was broadened to cover the additional
+low-confidence/adult-looking records, including `bikini` as a broad search
+signal plus Hypnotika, Cinderella's Hot Night, Dirty Blondes from Beyond,
+Bikini Royale, Bikini Jones and the Temple of Eros, Atomic Hotel Erotica,
+Lolita from Interstellar Space, and Bikini Bowl-O-Rama. A broad `bikini`
+search now returns no results in the app, while the close query `bikini jones`
+still surfaces its matching search-only record. This keeps the titles out of
+Home/For You/browse shelves without making a close, intentional search look
+broken.
+
+Read-only metadata checks found canonical IMDb/TMDb identities and runtimes
+of 46–82 minutes for those eight records; each passed the five-minute policy
+and TMDb's non-adult metadata flag. The provider wrapper pages returned HTTP
+200 for the checked VidLink/VidSrc URLs, but that proves page reachability only,
+not media, audio, subtitle, or sustained-playback availability.
+
+The API-30 Android TV emulator was reinstalled in place with the rebuilt debug
+APK while preserving app data. With `Block ads in player` ON and 3,565 hosts
+loaded, the `Bikini Jones and the Temple of Eros` player test tried both
+mirrors. VidNest returned 403 responses; the VidLink/VidSrc pages loaded but
+reported `Media not found`, so the app correctly stopped with an exact
+"none of the mirrors delivered video" reason and identified the two exhausted
+mirrors. The provider's extension-promotion prompt was never accepted or
+clicked. No title was marked playable from this test.
+
+The error overlay was hardened with an opaque pointer-event guard so stray
+air-mouse clicks cannot reach the failed WebView underneath while the error
+screen is visible. After reinstalling the patched APK, D-pad focus moved across
+Choose server -> Retry -> Back, and Enter on Back returned to the title details
+screen with Resume still available. This is emulator proof; the physical
+VSeeBox/SuperBox remote and a genuinely working provider source still need
+user-owned acceptance.
+
+### Verification and release state
+
+- Passed in the isolated worktree after the classifier and overlay changes:
+  `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`, and
+  `git diff --check`.
+- Installed debug APK SHA-256 was recorded as
+  `6BCFFAD59372DBE94C5274AA4CAB3773D504F1EB51A1687FD7DD7FFCC013C2F1`.
+- No popups, redirect prompts, anti-adblock pages, or provider verification
+  gates were bypassed. No release version bump, commit, tag, push, deployment,
+  or publication was made.
+
+### Best next move
+
+Keep these records search-only until a provider supplies a verified, sustained
+stream with the required audio/subtitle behavior. For a live release, first
+repeat the same error-overlay focus test on the physical box, then test a
+known-good title for startup, seek, pause/resume, and controller input. A 200
+ wrapper response alone is not enough to promote a title to playable.
+
+## 2026-12-18 Shared movie/TV incident fail-closed guard (working tree)
+
+The live approved movie/TV resolver was still unavailable during the follow-up
+test. The gateway returned incident responses including `provider_rate_limited`
+over HTTP 403 and `provider_playback_paused` over HTTP 503; the provider-health
+endpoint reported the route set down with 0 of 7 approved routes available and
+the shared `vidnest-resolver-egress` failure domain. This means the checked
+titles still have no verified playable source at this time.
+
+The resolver now recognizes those incident codes from the response body even
+when the HTTP status is not 503, preserves the safe retry explanation, and
+reports the shared pause to the caller. `VidSrcProvider` suppresses its
+unverified VidLink/VidSrc wrapper fallback during that shared incident, so the
+app does not send the user into a broken ad/extension page while the approved
+route is down. Ordinary provider misses still use the existing guarded fallback
+behavior. No provider anti-adblock, verification wall, redirect, or direct
+fallback was bypassed.
+
+### Verification and release state
+
+- Passed after the guard change: `:app:testDebugUnitTest`, `:app:lintDebug`,
+  `:app:assembleDebug`, and `git diff --check`.
+- Reinstalled the debug APK on the API-30 Android TV emulator. Its SHA-256 is
+  `3CCE5100B85851701B38D21144C22DC25FC5AE55C099812F6579776CBA823216`.
+- Emulator proof: searching for and opening `Bikini Jones and the Temple of
+  Eros`, then selecting Resume, logged the live `provider_rate_limited` HTTP
+  403, showed the exact retry reason through the app error path, stayed out of
+  WebView, and did not launch an unsafe wrapper. The details screen remained
+  usable; no popup was clicked.
+- This proves the app-side outage handling, not title playback. Physical
+  VSeeBox/SuperBox remote acceptance, provider recovery, and a sustained media
+  test remain outstanding. No release version bump, commit, tag, push,
+  deployment, or publication was made.
+
+### Best next move
+
+Wait for an approved provider route to recover, then retest each requested
+title for actual media, audio/subtitles, startup, seek, and sustained
+playback. Only after a known-good source passes those checks should the debug
+behavior be promoted to a release build.
+
+## 2026-12-18 FlixHQ native candidate (working tree)
+
+The Android native movie/TV resolver now includes `flixhq` as an additional
+candidate after the existing documented VidNest provider ladder. The web
+backend already defines this provider contract, so the Android client sends
+the normal `server=flixhq` request through the existing authorized resolver
+instead of inventing a direct media URL or scraping a public mirror.
+
+Blue VOD was not duplicated as another provider entry: in this product it is
+the existing VidNest `lamda`/Ophim route. Adding another label for the same
+gateway would not create a second failure domain and could make recovery look
+healthier than it is. Likewise, this change does not claim that FlixHQ is an
+independent resolver; it remains behind the shared VidNest gateway until an
+official independent backend contract is available.
+
+The existing safeguards remain in front of the new candidate: language
+admission, HTTPS/media-host allowlisting, HLS validation, relay playlist and
+segment probing, the bounded provider budget, and the shared incident
+fail-closed guard. If the shared gateway is paused or rate-limited, the app
+keeps the exact retry explanation and does not fall through to an unverified
+WebView wrapper.
+
+### Verification and release state
+
+- Passed in the isolated worktree: `:app:testDebugUnitTest`,
+  `:app:assembleDebug`, `:app:assembleRelease`, release `lintVital`, and
+  `git diff --check`.
+- Standalone `:app:lintDebug` did not produce a lint finding; its Gradle daemon
+  was killed during `lintAnalyzeDebug` by host memory pressure. This remains a
+  tooling/resource gate, not a reported source violation.
+- The new candidate has not been promoted as playable: the earlier live
+  provider incident affected the shared resolver, so no native FlixHQ media,
+  audio/subtitle behavior, or sustained playback can be claimed yet.
+- No version bump, commit, tag, push, deployment, or publication was made.
+
+### Best next move
+
+When the shared resolver recovers, run an Android-TV native canary for one
+known-good movie and one TV episode through `server=flixhq`. Confirm actual
+media frames, advancing playhead, requested language/subtitles, seek, and
+sustained playback before moving FlixHQ earlier in the ladder. If true
+failure-domain isolation is wanted next, add an official independent resolver
+adapter/gateway rather than another alias into VidNest.
+
+## 2026-12-18 Responsive native VOD seeking (working tree)
+
+The native player was using exact seeking for every remote jump and required
+six seconds of media before resuming after a user seek. On a weak or busy TV
+box, that made the user's 10-second D-pad skip look frozen while Media3 waited
+for the seek gate. The player now uses a three-second user-action/start gate
+while retaining the deeper VOD buffer and eight-second post-rebuffer cushion.
+This reduces seek latency without weakening the normal short-network-dip
+protection.
+
+Remote LEFT/RIGHT skips temporarily use Media3's nearest-sync seek so decoding
+can begin from a nearby keyframe, then restore exact seeking immediately. This
+fast path is limited to explicit remote skips; resume positions and verified
+intro-marker seeks continue to use exact positioning so they do not silently
+inherit the faster, approximate mode.
+
+The separate-resolver-client proposal was intentionally not implemented. This
+pass stays inside the existing shared playback architecture as requested.
+
+### Verification and release state
+
+- Passed in the isolated worktree: `:app:testDebugUnitTest`, `:app:lintDebug`,
+  `:app:assembleDebug`, `:app:assembleRelease`, release `lintVital`, and
+  `git diff --check`.
+- Installed the rebuilt debug APK on the existing API-30 `Television_1080p`
+  emulator and launched `com.dt.streamz.debug/com.dt.streamz.MainActivity`;
+  no sampled fatal app exception was present in logcat.
+- This is source/build/emulator smoke proof, not proof of better real-stream
+  seek feel. Provider availability, sustained playback, network conditions,
+  and VSeeBox/SuperBox remote acceptance remain Diggy-owned gates.
+- No version bump, commit, tag, push, deployment, or publication was made.
+
+### Best next move
+
+On the physical box, use a known-good VOD and hold RIGHT for five repeat ticks.
+Confirm the player resumes within roughly three seconds after the jump and
+that the playhead lands within the provider's normal keyframe tolerance. Then
+watch long enough to confirm the lower seek gate did not increase ordinary
+rebuffering. If it does, tune the three-second user-action gate separately
+from the post-rebuffer cushion rather than reducing both.

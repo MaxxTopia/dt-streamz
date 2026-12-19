@@ -7,9 +7,12 @@ import android.content.Context
  * YouTube grid and the per-tab "For You" rows.
  *
  * It records lightweight signals (searches you run, titles you play) entirely
- * in SharedPreferences. Nothing leaves the box, there's no account, and it can
- * be turned off or wiped from Settings. Signals are time-decayed (14-day
- * half-life) so the model tracks what you're into *lately*, then distilled into
+ * in SharedPreferences. There is no account or uploaded profile. When the
+ * recommendation rows refresh, derived terms can still be sent as ordinary
+ * provider searches, subject to that provider's normal HTTPS privacy. The
+ * local signals can be turned off or wiped from Settings. Signals are
+ * time-decayed (14-day half-life) so the model tracks what you're into
+ * *lately*, then distilled into
  * a ranked list of interest terms via [topTerms].
  *
  * Storage is a bounded, newline-delimited log of `ts \t weight \t isQuery \t
@@ -24,6 +27,13 @@ class InterestStore(context: Context) {
 
     fun setEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+    }
+
+    /** Temporarily stop adding new searches/watches to the recommendation profile. */
+    fun isLearningPaused(): Boolean = prefs.getBoolean(KEY_LEARNING_PAUSED, false)
+
+    fun setLearningPaused(paused: Boolean) {
+        prefs.edit().putBoolean(KEY_LEARNING_PAUSED, paused).apply()
     }
 
     fun hasData(): Boolean = prefs.getString(KEY_EVENTS, null).isNullOrBlank().not()
@@ -42,7 +52,7 @@ class InterestStore(context: Context) {
     fun recordLike(title: String) = record(title, WEIGHT_LIKE, isQuery = false)
 
     private fun record(text: String, weight: Int, isQuery: Boolean) {
-        if (!isEnabled()) return
+        if (!isEnabled() || isLearningPaused()) return
         val clean = text.replace('\t', ' ').replace('\n', ' ').trim()
         if (clean.length < 2) return
         val ev = Event(System.currentTimeMillis(), weight, isQuery, clean)
@@ -119,6 +129,7 @@ class InterestStore(context: Context) {
     companion object {
         private const val PREFS = "interests"
         private const val KEY_ENABLED = "enabled"
+        private const val KEY_LEARNING_PAUSED = "learning_paused"
         private const val KEY_EVENTS = "events"
         private const val MAX_EVENTS = 200
         private const val WEIGHT_SEARCH = 3

@@ -76,6 +76,8 @@ import com.dt.streamz.data.AudioOption
 import com.dt.streamz.data.StreamKind
 import com.dt.streamz.data.SubtitleTrack
 import com.dt.streamz.diag.DebugLog
+import com.dt.streamz.playback.isShortPreviewDuration
+import com.dt.streamz.playback.shortPreviewFailureMessage
 import com.dt.streamz.ui.twitchchat.TwitchChatOverlay
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -177,7 +179,7 @@ fun PlayerScreen(
     // toast+exit (e.g. YouTube native -> drop straight to the embed). The
     // current position is supplied so a mid-video recovery can resume there.
     // Null keeps the default error overlay behavior.
-    onPlaybackError: ((Long) -> Unit)? = null,
+    onPlaybackError: ((positionMs: Long, reason: String?) -> Unit)? = null,
     // Route-level recovery can fail before a new ExoPlayer instance exists.
     // Surface that exact, user-safe reason through the same controller-focus
     // overlay used for native Media3 errors.
@@ -271,10 +273,11 @@ fun PlayerScreen(
             exoPlayer.duration != C.TIME_UNSET &&
             exoPlayer.duration > 0
     }
-    val player = remember(url, effectiveAudioUrl, retryNonce) {
+    val player = remember(url, effectiveAudioUrl, retryNonce, playbackFailureReason) {
         val createdAtMs = SystemClock.elapsedRealtime()
         var reachedReadyForRebuffer = false
         var suppressRebufferUntilMs = 0L
+        var rejectedShortPreview = false
         // Deep buffers (VOD): fixed-bitrate and HLS routes can briefly lose
         // throughput on a TV box, so keep a real cushion before and after a
         // rebuffer. This cannot make Wi-Fi faster; it gives the player time to
@@ -285,10 +288,11 @@ fun PlayerScreen(
                 /* minBufferMs = */ if (live) 8_000 else 45_000,
                 /* maxBufferMs = */ if (live) 50_000 else 180_000,
                 // Keep the deep VOD cushion above, but do not make every
-                // manual 10-second seek wait for a fifteen-second refill
-                // before resuming. This is the startup gate only; it does not
-                // discard buffered data or disable stall recovery.
-                /* bufferForPlaybackMs = */ if (live) 1_500 else 6_000,
+                // manual 10-second seek wait for a long refill before
+                // resuming. Media3 uses this gate for user-action seeks and
+                // initial startup; the larger post-rebuffer gate below still
+                // protects normal playback from short network dips.
+                /* bufferForPlaybackMs = */ if (live) 1_500 else 3_000,
                 /* bufferForPlaybackAfterRebufferMs = */ if (live) 2_000 else 8_000,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -301,6 +305,34 @@ fun PlayerScreen(
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
+
+        fun rejectShortPreviewIfNeeded(): Boolean {
+            if (live || rejectedShortPreview) return rejectedShortPreview
+            val duration = exoPlayer.duration
+            if (!isShortPreviewDuration(duration)) return false
+
+            rejectedShortPreview = true
+            val reason = shortPreviewFailureMessage(duration)
+            exoPlayer.playWhenReady = false
+            rebufferChoiceVisible = false
+            optionsOpen = false
+            DebugLog.w(
+                "DtPlayer",
+                "rejecting short preview duration=${duration}ms host=${Uri.parse(url).host.orEmpty()}",
+            )
+            val fallback = onPlaybackErrorCb
+            if (fallback != null) {
+                // A preview is not a recoverable playback position. The next
+                // candidate must start from zero, and the reason travels with
+                // the callback so an exhausted chain can explain the exact
+                // rejection instead of showing a generic source error.
+                fallback(0L, reason)
+            } else {
+                playbackError = reason
+            }
+            return true
+        }
+
         exoPlayer.apply {
                 // Make the native route's initial audio state explicit. The
                 // viewer can still mute it later through the player controls.
@@ -386,6 +418,7 @@ fun PlayerScreen(
                     // and playback-state change.
                     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                         updateLiveDvrState(exoPlayer)
+                        rejectShortPreviewIfNeeded()
                     }
 
                     // Surface fatal failures instead of sitting on a black
@@ -414,7 +447,7 @@ fun PlayerScreen(
                         rebufferChoiceVisible = false
                         optionsOpen = false
                         if (fallback != null) {
-                            fallback(position)
+                            fallback(position, null)
                         } else {
                             playbackError = error.errorCodeName
                         }
@@ -425,6 +458,7 @@ fun PlayerScreen(
                     // episode / live (the host guards on episode context).
                     override fun onPlaybackStateChanged(state: Int) {
                         updateLiveDvrState(exoPlayer)
+                        if (rejectShortPreviewIfNeeded()) return
                         val now = SystemClock.elapsedRealtime()
                         if (state == Player.STATE_READY) {
                             reachedReadyForRebuffer = true
@@ -453,7 +487,11 @@ fun PlayerScreen(
                 })
                 if (resumeAtMs > 0) seekTo(resumeAtMs)
                 prepare()
-                playWhenReady = true
+                // A route-level failure reason is an intentionally paused
+                // terminal state (for example, every candidate was only a
+                // short preview). Do not let the freshly-created player start
+                // underneath the focusable error overlay.
+                playWhenReady = playbackFailureReason.isNullOrBlank()
             }
     }
 
@@ -493,7 +531,7 @@ fun PlayerScreen(
             player.playbackState != Player.STATE_ENDED
         ) {
             val position = player.currentPosition.coerceAtLeast(0L)
-            if (onPlaybackErrorCb != null) onPlaybackErrorCb?.invoke(position)
+            if (onPlaybackErrorCb != null) onPlaybackErrorCb?.invoke(position, null)
             else playbackError = "startup timeout"
         }
     }
@@ -638,7 +676,7 @@ fun PlayerScreen(
 
             val fallback = onPlaybackErrorCb
             if (fallback != null && bufferedAheadMs < HEALTHY_BUFFER_AHEAD_MS) {
-                fallback(resumePosition)
+                fallback(resumePosition, null)
             } else if (bufferedAheadMs >= HEALTHY_BUFFER_AHEAD_MS) {
                 playbackError =
                     "The stream buffered successfully, but the device decoder stopped. Retry resets playback at " +
@@ -699,7 +737,7 @@ fun PlayerScreen(
         val position = rebufferChoicePositionMs.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
         rebufferChoiceVisible = false
         recoveryNotice = "Trying another same-language source…"
-        onPlaybackErrorCb?.invoke(position)
+        onPlaybackErrorCb?.invoke(position, null)
     }
 
     val activePlayerState = rememberUpdatedState(player)
@@ -738,10 +776,10 @@ fun PlayerScreen(
                         if (shouldSeek) {
                             lastSeekHandledAtMs = nowMs
                             if (event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
-                                currentPlayer.seekBack()
+                                currentPlayer.seekForRemote(-10_000L)
                                 recoveryNotice = "−10 seconds"
                             } else {
-                                currentPlayer.seekForward()
+                                currentPlayer.seekForRemote(10_000L)
                                 recoveryNotice = "+10 seconds"
                             }
                             // Do not let Media3 move focus into its time bar or
@@ -1123,6 +1161,21 @@ private fun playbackStateName(state: Int): String = when (state) {
     Player.STATE_READY -> "READY"
     Player.STATE_ENDED -> "ENDED"
     else -> "UNKNOWN($state)"
+}
+
+/**
+ * Make remote skips feel immediate without changing resume or intro-marker
+ * accuracy. Sync-point seeking lets Media3 start decoding from the nearest
+ * keyframe for the user action; the player returns to exact seeking before
+ * the next programmatic resume/marker seek.
+ */
+private fun ExoPlayer.seekForRemote(deltaMs: Long) {
+    setSeekParameters(SeekParameters.CLOSEST_SYNC)
+    try {
+        if (deltaMs < 0L) seekBack() else seekForward()
+    } finally {
+        setSeekParameters(SeekParameters.EXACT)
+    }
 }
 
 /** Walk the ContextWrapper chain to the hosting MainActivity (or null). */

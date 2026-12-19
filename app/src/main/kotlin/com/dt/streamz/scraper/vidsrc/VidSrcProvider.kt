@@ -86,16 +86,29 @@ class VidSrcProvider(
             ?: return@withContext emptyList()
         val items = root["d"] as? JsonArray ?: return@withContext emptyList()
 
-        items.mapNotNull { el ->
-            val obj = el as? JsonObject ?: return@mapNotNull null
-            val imdbId = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        val results = mutableListOf<SearchResult>()
+        for (el in items) {
+            val obj = el as? JsonObject ?: continue
+            val imdbId = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
             val qType = obj["q"]?.jsonPrimitive?.contentOrNull
             val kind = when (qType) {
-                "feature", "video" -> MediaKind.Movie
+                "feature", "video", "TV movie" -> MediaKind.Movie
                 "TV series", "TV mini-series", "TV short", "TV episode" -> MediaKind.Series
-                else -> return@mapNotNull null
+                else -> continue
             }
-            val title = obj["l"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val title = obj["l"]?.jsonPrimitive?.contentOrNull ?: continue
+            // IMDb's movie/video/TV movie buckets also contain short
+            // promo/clip records and entries that do not resolve to a
+            // canonical TMDb movie. Keep those out of search so the user is
+            // not sent to an unplayable one-minute preview or the wrong
+            // media-type route. The actual stream admission still happens in
+            // streams() before playback.
+            if (kind == MediaKind.Movie) {
+                val tmdb = findTmdb(imdbId) ?: continue
+                if (tmdb.first != "movie") continue
+                val metadata = fetchTmdbMetadata(tmdb.first, tmdb.second) ?: continue
+                if (!isAdmissibleMovieRuntime(metadata.runtimeSeconds)) continue
+            }
             val year = (obj["y"] as? kotlinx.serialization.json.JsonPrimitive)
                 ?.contentOrNull?.toIntOrNull()
             val poster = (obj["i"] as? JsonObject)?.get("imageUrl")?.jsonPrimitive?.contentOrNull
@@ -108,8 +121,9 @@ class VidSrcProvider(
                 kind = kind,
             )
             cache[imdbId] = CachedResult(result)
-            result
+            results += result
         }
+        results
     }
 
     /**
@@ -352,12 +366,18 @@ class VidSrcProvider(
         if (tmdb != null) {
             val tid = tmdb.second
             if (!isAnime) {
-                val native = if (isTv) {
-                    VidNestNativeResolver.resolveTv(tid, season.toString(), number.toString())
+                val nativeResolution = if (isTv) {
+                    VidNestNativeResolver.resolveTvWithReason(tid, season.toString(), number.toString())
                 } else {
-                    VidNestNativeResolver.resolveMovie(tid)
+                    VidNestNativeResolver.resolveMovieWithReason(tid)
                 }
-                if (native != null) out += native
+                nativeResolution.source?.let(out::add)
+                if (nativeResolution.suppressUnverifiedFallback) {
+                    val reason = nativeResolution.failureReason
+                        ?: "The shared movie/TV playback route is temporarily unavailable. Retry in a moment."
+                    Log.w(TAG, "suppressing unverified movie/TV fallback imdb=$imdb: $reason")
+                    error(reason)
+                }
             }
             if (isAnime) {
                 out += src("vidlink", "https://vidlink.pro/tv/$tid/$season/$number")
@@ -386,6 +406,7 @@ class VidSrcProvider(
         val title: String?,
         val poster: String?,
         val year: Int?,
+        val runtimeSeconds: Int?,
     )
 
     /** Best-effort display metadata for a cold-start Continue Watching entry. */
@@ -397,10 +418,16 @@ class VidSrcProvider(
         val posterPath = obj["poster_path"]?.jsonPrimitive?.contentOrNull
         val date = obj[if (isMovie) "release_date" else "first_air_date"]
             ?.jsonPrimitive?.contentOrNull
+        val runtimeSeconds = if (isMovie) {
+            obj["runtime"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()?.times(60)
+        } else {
+            null
+        }
         return TmdbMetadata(
             title = title,
             poster = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" },
             year = date?.take(4)?.toIntOrNull(),
+            runtimeSeconds = runtimeSeconds,
         )
     }
 
@@ -439,12 +466,18 @@ class VidSrcProvider(
             .build()
         Http.client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                Log.w(TAG, "GET $url -> HTTP ${resp.code}")
+                Log.w(TAG, "GET ${urlHost(url)} -> HTTP ${resp.code}")
                 return@use null
             }
             resp.body?.string()
         }
-    }.onFailure { Log.w(TAG, "GET $url failed", it) }.getOrNull()
+    }.onFailure { Log.w(TAG, "GET ${urlHost(url)} failed", it) }.getOrNull()
+
+    private fun urlHost(url: String): String =
+        runCatching { java.net.URI(url).host }.getOrNull()?.lowercase() ?: "unknown"
+
+    private fun isAdmissibleMovieRuntime(runtimeSeconds: Int?): Boolean =
+        runtimeSeconds != null && runtimeSeconds >= MIN_PLAYABLE_MOVIE_SECONDS
 
     private data class CachedResult(val result: SearchResult)
 
@@ -455,6 +488,7 @@ class VidSrcProvider(
         // TMDb reached through our Worker proxy (holds the key server-side).
         private const val TMDB_FIND = "https://dt-streamz-tmdb.maxxtopia.workers.dev/3"
         private const val SYNTHETIC_EPISODE_COUNT = 50
+        private const val MIN_PLAYABLE_MOVIE_SECONDS = 5 * 60
         // IMDB suggestion `q` values that are watchable titles (vs people /
         // companies) — used to filter type-ahead suggestions.
         private val TITLE_TYPES = setOf(

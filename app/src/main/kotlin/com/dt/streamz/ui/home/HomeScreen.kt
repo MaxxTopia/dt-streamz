@@ -41,6 +41,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import androidx.compose.runtime.collectAsState
 import com.dt.streamz.data.ContinueWatchingStore
+import com.dt.streamz.data.CatalogVisibility
 import com.dt.streamz.data.ContentFeedbackStore
 import com.dt.streamz.data.FavoriteEntry
 import com.dt.streamz.data.FavoritesStore
@@ -353,6 +354,7 @@ private fun HomeHero(
     var items by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
     LaunchedEffect(provider.id, refreshKey) {
         items = runCatching { BrowseCache.browse(provider) }.getOrDefault(emptyList())
+            .let(CatalogVisibility::filterBrowse)
             .filter { !it.backdrop.isNullOrBlank() }
             .let { rotateResults(it, refreshKey, "hero:${provider.id}", 6) }
     }
@@ -508,7 +510,7 @@ private fun CuratedRowView(
     LaunchedEffect(row.title, refreshKey) {
         results = runCatching { row.load(refreshKey) }.getOrDefault(emptyList())
     }
-    val list = results ?: return
+    val list = CatalogVisibility.filterBrowse(results ?: return)
     if (list.isEmpty()) return
     Text(
         text = row.title,
@@ -557,6 +559,7 @@ private fun ForYouRow(
     // A recommendation row should add something new, not relabel titles the
     // user is already following in Continue Watching.
     val list = rotateResults(rawList, refreshKey, "for-you", 24)
+        .let(CatalogVisibility::filterBrowse)
         .filter(resultFilter)
         .filterNot { "${it.providerId}:${it.id}" in dismissedKeys }
         .filterNot { "${it.providerId}:${it.id}" in watchedKeys }
@@ -805,7 +808,7 @@ internal fun BrowseRow(
         )
         return
     }
-    val kinded = list.filter { kindFilter(it.kind) }
+    val kinded = CatalogVisibility.filterBrowse(list).filter { kindFilter(it.kind) }
     val filtered = if (titleOverride != null) {
         kinded.filterNot { "${it.providerId}:${it.id}" in watchedKeys }
     } else kinded
@@ -907,7 +910,7 @@ private fun RandomPickCard(
             val all = providers.map { p ->
                 async { runCatching { BrowseCache.browse(p) }.getOrDefault(emptyList()) }
             }.awaitAll().flatten()
-            val pool = all.filter { kind.matches(it.kind) }
+            val pool = CatalogVisibility.filterBrowse(all).filter { kind.matches(it.kind) }
             loading = false
             val pick = pool.randomOrNull() ?: return@launch
             onOpenTitle(pick.providerId, pick.id)

@@ -118,12 +118,12 @@ internal class PipedClient {
             .build()
         Http.client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                DebugLog.d(TAG, "${url.take(80)} -> HTTP ${resp.code}")
+                DebugLog.d(TAG, "Piped request -> HTTP ${resp.code}")
                 return@use null
             }
             resp.body?.string()
         }
-    }.onFailure { DebugLog.d(TAG, "fetch ${url.take(80)} failed: ${it.message}") }.getOrNull()
+    }.onFailure { DebugLog.d(TAG, "Piped request failed: ${it.javaClass.simpleName}") }.getOrNull()
 
     private fun JsonElement.asPipedVideo(): PipedVideo? {
         val obj = this as? JsonObject ?: return null
