@@ -1769,3 +1769,75 @@ still needs to install v0.4.125 on the VSeeBox/SuperBox and test a known-good
 VOD with repeated LEFT/RIGHT, pause/resume, and a long watch. Provider
 availability, Wi-Fi/DNS behavior, actual seek feel, audio/subtitles, and
 sustained playback remain device-owned checks.
+
+## 2026-12-19 Post-start anime failover regression (v0.4.126)
+
+The Black Clover episode 108 report exposed a second failure surface in the
+native anime player. The startup timeout and native fatal-error paths could
+still call `refreshAnimePlayback` after a route had already produced frames.
+That replaced an in-progress watch with a new route, which explained the
+black screen and the apparently dead Retry/Change source/Back controls. A
+native `PlayerView` or failed WebView could also keep Android-TV focus after
+the Compose error overlay was drawn, so the remote appeared to do nothing.
+
+### Failure surface and blast radius
+
+- Native anime/VOD playback in `PlayerScreen`: startup timeout, fatal Media3
+  error, and final stall-watchdog handoff.
+- Native and WebView playback error overlays: D-pad and mouse focus ownership.
+- The shared provider/resolver remains a separate upstream failure domain. A
+  read-only check against the canonical Black Clover catalog id used by the
+  emulator (`97940`, episode 108) currently returns HTTP 200 and two HLS
+  candidates; checks against older/alternate catalog ids returned GogoAnime
+  404 or Aniwave rate-limit responses. Availability is therefore
+  title-id/route-dependent, and the APK cannot manufacture media when an
+  upstream response is actually 404 or rate-limited.
+
+### Fix class and plan B
+
+- A source may fail over only before it becomes stable. After the player has
+  reached READY and crossed 15 seconds of playback position, startup timeouts,
+  fatal errors, and final stall recovery stay on the current source instead of
+  silently replacing it mid-watch.
+- Post-start errors now explain that the current source stopped and that Retry
+  stays on it while Change source selects another route. Back is handled at the
+  player level, and the native/WebView surface is made non-focusable while the
+  opaque overlay owns D-pad/mouse input; Retry/new-mirror loading restores the
+  player focus.
+- MegaVid is included in the native startup-timeout classification alongside
+  MegaPlay and VidNest Native. This changes only startup recovery timing; it
+  does not claim the upstream route is healthy.
+
+### Verification and release state
+
+- In the isolated worktree, `:app:testDebugUnitTest`, `:app:lintDebug`,
+  `:app:assembleDebug`, and `git diff --check` passed after the fix.
+- The rebuilt debug APK was installed on the existing API-30
+  `Television_1080p` emulator. Black Clover episode 108 reached a first frame
+  through the primary native English route and was still rendering video at
+  roughly 55 seconds; Backup edge 2 was then selected from the source picker
+  and rendered through roughly 45 seconds. Both passed the earlier ~40-second
+  failure boundary without an episode-108 route refresh; resolver calls after
+  startup were for episode 109 prefetch.
+- With emulator Wi-Fi disabled after stable playback, the forced network error
+  stayed on the same source. After two local recovery attempts the precise
+  error overlay remained visible; D-pad focus moved to Change source, OK
+  returned to the source picker, and the hardware Back key also exited the
+  failed player. Emulator Wi-Fi was re-enabled and reconnected afterward.
+- Release v0.4.126 uses versionCode 140/versionName 0.4.126. Commit `ce48b5c`
+  and tag `v0.4.126` were pushed to `main`. GitHub Actions run `50514753050`
+  completed successfully and published the non-draft, non-prerelease
+  `dt-streamz.apk`; the public latest-release API reports asset digest
+  `sha256:420e0a7d02dde632fe881f96f2682c31e6bdde437edb436405535d15e3d712c4`.
+- This proves source/build/emulator/release behavior only. It does not prove
+  the physical VSeeBox remote, the user's Wi-Fi/DNS path, or sustained
+  availability of a provider that is currently returning 404/rate-limit
+  responses.
+
+### Best next move
+
+Install v0.4.126 on the physical VSeeBox and exercise episode 108 with the
+remote in both normal and mouse modes. If the provider still returns 404 or
+rate-limit responses, fix or replace that upstream resolver route separately;
+the player should now keep the current source and expose a usable, precise
+recovery screen instead of ejecting the viewer.
