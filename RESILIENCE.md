@@ -1952,3 +1952,31 @@ controls remain available.
 The next gate is a same-device physical VSeeBox run of the newest Black Clover
 episode with the remote, including native first choice and Anisrc fallback. Do
 not publish until that route and the recovery controls pass there as well.
+
+## 2026-12-22 v0.4.127 publication
+
+Diggy authorized publication for testing after the source/build/emulator gate.
+VersionCode 141 / versionName 0.4.127 was built from commit `29a1249` and
+pushed to `main` with tag `v0.4.127`. The release workflow completed
+successfully as GitHub Actions run `51190523421`, and the public GitHub Release
+is non-draft/non-prerelease with the signed `dt-streamz.apk` asset. The
+published asset digest is
+`sha256:0bf255e8152d72155119d90ff1a1076d739caa8c1c4fe39fd9727cf569994091`.
+
+Local release checks passed immediately before publication:
+`:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`,
+`:app:assembleRelease`, `git diff --check`, and the shipped-script ASCII scan.
+The API-30 emulator had already rendered Black Clover episode 108 through the
+Anisrc fallback with working D-pad playback controls. This remains source,
+build, emulator, and public-release evidence only; physical VSeeBox playback,
+real-remote behavior, and long-watch provider stability are still Diggy's
+device test gate. The root `build.gradle.kts` line-ending-only change was
+intentionally left unstaged and is not part of v0.4.127.
+
+### Best next move
+
+Install v0.4.127 on the physical VSeeBox and test the newest Black Clover
+episode with the native English route, Anisrc fallback, repeated 10-second
+seeks, and Retry / Change source / Back using the remote in normal and mouse
+modes. Record whether any remaining skips are app-side or provider-side before
+changing the playback policy again.
