@@ -1,8 +1,10 @@
 package com.dt.streamz.scraper.anilist
 
+import android.net.Uri
 import com.dt.streamz.data.Episode
 import com.dt.streamz.data.MediaKind
 import com.dt.streamz.data.SearchResult
+import com.dt.streamz.data.StreamKind
 import com.dt.streamz.data.StreamSource
 import com.dt.streamz.data.TitleDetails
 import com.dt.streamz.diag.DebugLog
@@ -224,8 +226,10 @@ class AniListProvider : Provider {
         // including Naruto. The old Naruto-only MegaPlay AJAX response changed
         // shape and no longer exposes `sources.file`, while this route currently
         // returns a probed HLS source that bypasses the stale VidNest 404 shell.
-        // Do not append the old direct embed: when a dub is not published
-        // upstream it only creates a misleading 404 option in the picker.
+        // Keep that native route first, but also expose the authorized Anisrc
+        // browser player as a real, independently selectable fallback. It is
+        // intentionally not a raw/signed media URL: the existing WebPlayer
+        // safety gates own the page, popup, and redirect handling.
         val (dubResolution, subResolution) = coroutineScope {
             val dub = async {
                 VidNestNativeResolver.resolveAnimeWithReason(titleId, ep, "dub", forceRefresh)
@@ -249,15 +253,23 @@ class AniListProvider : Provider {
             subResolution.source?.let(::add)
             addAll(subResolution.fallbackSources)
         }
+        val anisrcDub = anisrcSource(titleId, ep, "dub")
+        val anisrcSub = anisrcSource(titleId, ep, "sub")
+        val dubSources = nativeDubSources + listOfNotNull(anisrcDub)
+        val subSources = nativeSubSources + listOfNotNull(anisrcSub)
         val nativeDub = nativeDubSources.firstOrNull()
         val nativeSub = nativeSubSources.firstOrNull()
+        val availableDub = dubSources.firstOrNull()
+        val availableSub = subSources.firstOrNull()
         DebugLog.i(
             TAG,
             "streams($titleId ep=$ep) -> " +
-                if (nativeDub != null || nativeSub != null) "native Dub/Sub"
-                else "no verified native source",
+                if (availableDub != null || availableSub != null) {
+                    "${if (nativeDub != null || nativeSub != null) "native + " else ""}Anisrc-capable Dub/Sub"
+                }
+                else "no playable source",
         )
-        if (nativeDub == null && nativeSub == null) {
+        if (availableDub == null && availableSub == null) {
             val reasons = buildList {
                 dubResolution.failureReason?.let { add("English Dub: $it") }
                 subResolution.failureReason?.let { add("Japanese / Subtitles: $it") }
@@ -274,7 +286,7 @@ class AniListProvider : Provider {
                     },
             )
         }
-        val resolvedSources = (nativeDubSources + nativeSubSources)
+        val resolvedSources = (dubSources + subSources)
             .distinctBy { it.url }
         // Keep a provider-supplied chapter when one exists. Otherwise use a
         // bounded AniSkip lookup for a verified opening range; a miss simply
@@ -298,6 +310,36 @@ class AniListProvider : Provider {
                 source.copy(introStartMs = intro.startMs, introEndMs = intro.endMs)
             }
         }
+    }
+
+    /**
+     * Build the public Anisrc player URL without touching its signed HLS
+     * playlist. The app opens this through the existing hardened WebView so
+     * ad/redirect gates and controller-safe error handling remain centralized.
+     */
+    private fun anisrcSource(
+        titleId: String,
+        episodeNumber: Int,
+        audio: String,
+    ): StreamSource? {
+        val numericTitleId = titleId.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        if (episodeNumber <= 0 || audio !in setOf("dub", "sub")) return null
+        val url = Uri.parse("https://anisrc.com/anilist/$numericTitleId/$episodeNumber/$audio")
+            .buildUpon()
+            .appendQueryParameter("autoplay", "1")
+            .build()
+            .toString()
+        return StreamSource(
+            url = url,
+            kind = StreamKind.DirectEmbed,
+            captionsDefaultOn = audio == "sub",
+            serverLabel = if (audio == "dub") {
+                "Anisrc · English Dub · Browser player"
+            } else {
+                "Anisrc · Japanese / Subtitles · Browser player"
+            },
+            preferredAudioLanguage = if (audio == "dub") "en" else "ja",
+        )
     }
 
     // --- helpers ---

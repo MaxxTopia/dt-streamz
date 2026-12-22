@@ -93,7 +93,11 @@ private const val CONTROLLER_TIMEOUT_MS = 4_000
 private const val STALL_POLL_INTERVAL_MS = 2_000L
 
 /** A previously-playing VOD/live source gets two bounded recovery attempts. */
-private const val VOD_STALL_TIMEOUT_MS = 12_000L
+// Match the reference player's bounded no-progress window closely enough to
+// tolerate a slow segment without immediately throwing the viewer into a
+// reconnect loop. This only changes post-start VOD recovery; fatal HTTP and
+// decoder errors still surface immediately through Media3's error callback.
+private const val VOD_STALL_TIMEOUT_MS = 20_000L
 private const val LIVE_STALL_TIMEOUT_MS = 10_000L
 private const val MAX_STALL_RECOVERY_ATTEMPTS = 2
 private const val INTRO_SKIP_POLL_INTERVAL_MS = 500L
@@ -102,7 +106,10 @@ private const val SEEK_REPEAT_INTERVAL_MS = 220L
 private const val BUFFER_PROGRESS_STEP_MS = 500L
 private const val HEALTHY_BUFFER_AHEAD_MS = 10_000L
 private const val MIN_BUFFER_FOR_GROWTH_WAIT_MS = 3_000L
-private const val BUFFER_GROWTH_GRACE_MS = 8_000L
+// Give an HLS VOD that still has a few seconds buffered time to grow its
+// cushion. The viewer can remain on the current source instead of repeatedly
+// discarding useful data while a slow segment catches up.
+private const val BUFFER_GROWTH_GRACE_MS = 12_000L
 /** Three post-start buffering transitions in this window warrant a user choice. */
 private const val REBUFFER_BURST_WINDOW_MS = 45_000L
 private const val REBUFFER_BURST_LIMIT = 3

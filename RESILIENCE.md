@@ -1841,3 +1841,114 @@ remote in both normal and mouse modes. If the provider still returns 404 or
 rate-limit responses, fix or replace that upstream resolver route separately;
 the player should now keep the current source and expose a usable, precise
 recovery screen instead of ejecting the viewer.
+
+## 2026-12-22 Hianime episode-117 playback comparison
+
+The public Black Clover episode-117 page was inspected as a bounded reference
+comparison. The page itself did not serve the video: after Play it created an
+embed wrapper whose nested player was
+`https://anisrc.com/anilist/97940/117/sub?autoplay=1`. The embedded player used
+HLS.js and its own HTML5 controls. The page exposed Default/Ryu/Warp choices for
+both sub and dub, but the selected mirror was not identifiable from the public
+HTML, so no claim is made about which of those mirrors was active.
+
+During two browser samples, the active video was 1920x1080, unmuted, subtitle
+enabled, `readyState=4`, and the playhead advanced continuously for roughly 30
+seconds per sample. The measured buffered lead stayed roughly 35-60 seconds
+ahead. This is a stable browser sample, not proof of a cold start, long watch,
+or physical VSeeBox behavior. The browser automation also could not measure
+seek latency because the inner controls were hidden behind an overlay.
+
+The APK does not use that route. Its native resolver calls the first-party
+VidNest contract and relays verified HLS candidates through
+`view.maxxtopia.com/api/vidnest/stream`; episode 117 returned two candidates on
+`megavid.buzz` and `megacloud.animanga.fun`. A read-only request through both
+configured anime entries (`gogoanime` and `aniwave`) returned HTTP 200, but both
+responses identified the provider as GogoAnime and returned the same candidate
+pair. For this episode, those entries are therefore logical fallbacks rather
+than independent playback failure domains.
+
+### Decision and remaining gate
+
+Do not copy the public embed or signed media URLs into the APK. Hianime's page
+does not establish a stable API contract or authorization for anisrc, and a
+browser sample cannot prove that route is durable on an Android-TV box. If
+Diggy supplies explicit authorization and a documented integration contract,
+anisrc can be evaluated as a separate, title-bound HLS candidate after the
+same playlist/segment admission checks. Until then, the safe improvement path
+is a same-network physical side-by-side of v0.4.126 on episode 117, followed by
+an authorized route or player tuning based on measured rebuffer events.
+
+No source code, APK, release, or live deployment was changed by this
+investigation. Physical VSeeBox playback remains unverified.
+
+## 2026-12-22 Independent player-tuning lead from the reference
+
+The public `anisrc.com/assets/player.min.js` bundle was inspected without
+copying it into the app. Its HLS.js configuration uses
+`maxBufferLength=30`, `maxMaxBufferLength=40`, `backBufferLength=30`, and the
+HLS worker. Its request policies allow one short retry, its fatal media path
+tries `recoverMediaError()` twice, and its provider stall watchdog escalates
+after about 20 seconds without playhead progress. The player also preserves a
+resume position and exposes Auto/quality choices when the manifest provides
+multiple levels.
+
+The APK currently uses Media3 with a 45-second minimum and 180-second maximum
+VOD buffer, a 3-second start gate, an 8-second after-rebuffer gate, a
+12-second no-progress watchdog, two local recovery attempts, and a user choice
+after three rebuffer transitions in 45 seconds. Those are not equivalent
+policies. In particular, the APK can escalate a watchable but temporarily
+slow route sooner than the reference, while its much larger maximum buffer can
+consume more bandwidth and make a manual seek feel less immediate.
+
+### Independent improvement assessment
+
+There is a good chance of improving the APK on its own by running a bounded
+Media3 A/B experiment around stall tolerance, adaptive HLS quality selection,
+and seek recovery. The safest first candidate is not blindly copying the
+reference buffer numbers; it is measuring whether a longer no-progress grace
+period plus an explicit Auto/720p cap reduces reconnect notices without
+increasing true playback failure. The current verified-source admission,
+post-start no-silent-failover rule, and user "Keep watching" choice should
+remain in place.
+
+This can improve recovery and perceived smoothness, but it cannot repair a
+provider CDN that sends late segments, a fixed-bitrate stream above the box's
+available throughput, or a weak Wi-Fi/DNS path. A physical-box comparison is
+still required before treating any tuning as fixed.
+
+## 2026-12-22 Anisrc fallback and playback-tolerance implementation
+
+The authorized public Anisrc player is now exposed as a clearly labeled,
+title-bound fallback for every AniList anime episode. Native VidNest routes
+remain first in both English Dub and Japanese / Subtitles lists; the Anisrc
+entry is a selectable browser-player route rather than a copied signed media
+URL. `anisrc.com` is admitted only through the existing hardened WebView
+domain and redirect policy, so popup/redirect handling remains centralized.
+
+The native VOD watchdog was also widened from 12 to 20 seconds, and its
+buffer-growth grace from 8 to 12 seconds. This lets a slow but still advancing
+route catch up without an immediate reconnect/source switch, while fatal HTTP
+and decoder errors still surface and the existing Retry / Change source / Back
+controls remain available.
+
+### Verification and remaining gate
+
+- `:app:compileDebugKotlin`, `:app:testDebugUnitTest`, `:app:lintDebug`,
+  `:app:assembleDebug`, and `:app:assembleRelease` passed. Existing Kotlin
+  deprecation and native-strip warnings remain; no new build error was found.
+- The debug APK was installed on API-30 `Television_1080p`. D-pad navigation
+  opened Black Clover episode 108's source picker, which showed three English
+  entries with Anisrc as item 3. D-pad Down/Down/OK opened the Anisrc WebView.
+- After the WebView settled, the emulator rendered Black Clover episode 108
+  at `3:52` and then `4:35` of `23:51`; its accessible Back 10 seconds, Play or
+  pause, Forward 10 seconds, and Seek controls were all enabled/clickable, and
+  Forward advanced the playhead. No fatal/runtime/provider error appeared in
+  the last 600 logcat lines.
+- This is source/build/emulator evidence only. It does not prove cold-start or
+  long-watch stability on every episode, physical VSeeBox remote behavior,
+  provider availability over the user's Wi-Fi/DNS path, or production release.
+
+The next gate is a same-device physical VSeeBox run of the newest Black Clover
+episode with the remote, including native first choice and Anisrc fallback. Do
+not publish until that route and the recovery controls pass there as well.

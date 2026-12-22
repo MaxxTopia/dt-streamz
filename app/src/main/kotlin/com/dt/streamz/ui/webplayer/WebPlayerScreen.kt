@@ -2452,7 +2452,7 @@ private val CDN_ALLOWLIST_SUFFIXES = setOf(
 private val ALLOWED_EMBED_DOMAINS = setOf(
     "vidsrc.to", "vidsrc.cc", "vidsrc.mov", "vidsrc.me", "vidsrc.xyz", "vidsrc.in", "vidsrc.pm", "vidsrc.net",
     "vidlink.pro", "vidfast.pro", "vidfast.vc", "multiembed.mov", "2embed.cc", "2embed.skin", "megacloud.tv",
-    "animekai.to", "anikai.to", "gogoanime.by", "gogoanime.cl", "megavid.buzz", "youtube.com", "youtube-nocookie.com"
+    "animekai.to", "anikai.to", "gogoanime.by", "gogoanime.cl", "megavid.buzz", "anisrc.com", "youtube.com", "youtube-nocookie.com"
 )
 
 private val ANTI_REDIRECT_JS = """
