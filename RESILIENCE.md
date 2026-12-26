@@ -30,7 +30,7 @@ The physical VSeeBox smoke test remains user-owned: open a movie, a series
 episode, and an anime episode; confirm controls and duration; wait long enough
 to catch buffering; and confirm no popup or external window appears.
 
-## 2026-12-26 Doomsday catalog admission and preview guard (release candidate v0.4.130)
+## 2026-12-26 Doomsday catalog admission and preview guard (released v0.4.130)
 
 - Scope: keep `Avengers: Doomsday` (2026) searchable without presenting a
   short preview as the full movie. TMDb reports a 152-minute runtime; the first
@@ -55,17 +55,24 @@ to catch buffering; and confirm no popup or external window appears.
   exact result, showed the badge and pending note, activated `Check source`,
   rejected the 15:00 preview with the 2:32:00 explanation, opened the source
   picker, and returned with BACK. No provider popup was opened.
-- Release state: the candidate is built locally and installed on the emulator;
-  commit, tag, push, GitHub Actions publication, and physical VSeeBox
-  acceptance are still pending. The pre-existing root `build.gradle.kts`
-  line-ending change is unrelated and must remain unstaged.
+- Release state: versionCode 144/versionName 0.4.130 is committed as
+  `f785427`, tagged `v0.4.130`, and pushed to `main`. GitHub Actions run
+  `51997027934` completed successfully, and the public GitHub Release is
+  non-draft/non-prerelease at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.130`. The hosted
+  `dt-streamz.apk` is package `com.dt.streamz`, versionCode 144, versionName
+  0.4.130, with SHA-256
+  `e47fc492c909d500def7754096e9311dd7f29e7cae0f5823ca72156ad703e7e8`.
+- The pre-existing root `build.gradle.kts` line-ending change remains
+  untouched and unstaged; it is not part of v0.4.130.
 - Known limitation: no current route returned a verified full-length source for
   this movie. A preview or HTTP 200 page shell is not playback proof. The
   emulator result does not establish physical VSeeBox DNS, provider
   availability on the user's network, remote feel, or sustained playback.
-- Best next move: publish this guarded catalog change, then install it on the
-  physical VSeeBox and recheck the title later if an authorized full-length
-  source becomes available.
+- Best next move: install v0.4.130 on the physical VSeeBox and recheck the
+  title later if an authorized full-length source becomes available. Confirm
+  that `SOURCE PENDING`, `Check source`, Choose server, Retry, and Back remain
+  reachable with the real remote.
 
 ## v0.4.108 native APKBox playback checkpoint (2026-10-15)
 
