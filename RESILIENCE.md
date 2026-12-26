@@ -1463,6 +1463,50 @@ legitimate live or opaque cross-origin playback.
   not changed. The physical VSeeBox still needs the user-owned acceptance
   test for a real provider preview, source fallback, and controller focus.
 
+## Working checkpoint: Black Clover Season 2 episodes 11-12 (2026-12-26)
+
+- Scope: fix the new-season episode-specific playback regression. The catalog
+  already exposes all 12 episodes; episodes 11 and 12 are the affected entries.
+- Evidence: the live VidNest route returns no verified source for English Dub
+  on both episodes, while the Japanese/Sub route returns a real HLS source.
+  The Anisrc pages for both Dub episodes return HTTP 200 but explicitly contain
+  `sources:[]` and `Video not available right now.` The app currently creates
+  an Anisrc Dub route unconditionally, so the picker sends viewers into that
+  known-empty page.
+- Before the fix, v0.4.128-debug on the existing API-30 TV emulator showed the
+  bad English-Dub page for episode 11. After the fix, the source picker for
+  both episodes 11 and 12 showed only Japanese + Sub routes and the explicit
+  English-Dub-unavailable message; no known-empty Dub route was listed.
+- Runtime check after the fix: episode 11 opened the native HLS player. Episode
+  12 produced a native first frame, then the existing failover moved to the
+  Anisrc player, which reported `play confirmed`. That proves both affected
+  episodes can reach a playable route and that failover remains usable; it does
+  not claim uninterrupted long-watch quality from the emulator.
+- Decision: add a bounded Anisrc page preflight that removes a route only when
+  the page explicitly reports an empty source list. Preserve the route if the
+  page is temporarily unreachable, so a transient network failure does not
+  destroy a useful fallback. Keep the existing native providers and D-pad
+  source-picker architecture.
+- Verification after implementation: `:app:testDebugUnitTest`,
+  `:app:lintDebug`, `:app:assembleDebug`, and `:app:assembleRelease` all passed;
+  `git diff --check` passed apart from the pre-existing Windows line-ending
+  warning on the dirty root `build.gradle.kts`.
+- Release state: v0.4.129 is committed as `e2af514`, tagged `v0.4.129`, pushed
+  to `main`, and published by GitHub Actions run `51889261030`. The public
+  release is non-draft/non-prerelease at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.129`.
+- The hosted `dt-streamz.apk` asset is package `com.dt.streamz`, versionCode
+  `143`, versionName `0.4.129`, and SHA-256
+  `9b5c342e4e4d5f62effc5a37f53eb50f9d32df954d84162579f579d7dc53e832`.
+- The root `build.gradle.kts` line-ending-only change remains untouched and
+  unstaged; it is not part of v0.4.129.
+- Remaining gate: physical VSeeBox playback, SuperBox remote navigation, and a
+  longer watch of episodes 11 and 12 are still Diggy-owned acceptance tests.
+- Next action: install v0.4.129 on the physical VSeeBox and test episodes 11
+  and 12 with the remote. Confirm that the unavailable-dub message is clear,
+  Japanese + Sub starts, and Retry / Change source / Back retain focus during
+  a provider failure.
+
 ### Best next move
 
 Install this debug build on the physical VSeeBox and open the reported
