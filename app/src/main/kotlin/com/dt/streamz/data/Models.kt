@@ -19,6 +19,8 @@ data class SearchResult(
     val progressFraction: Float? = null,
     /** Wide 16:9 backdrop (TMDb), for the Home hero banner. Null = use poster. */
     val backdrop: String? = null,
+    /** Optional catalog status shown before the user opens a title. */
+    val availabilityNote: String? = null,
 )
 
 data class TitleDetails(
@@ -32,6 +34,8 @@ data class TitleDetails(
     val kind: MediaKind,
     val episodes: List<Episode>,
     val qualityNote: String? = null,
+    /** Optional source-status note shown on the title details screen. */
+    val availabilityNote: String? = null,
 )
 
 data class Episode(
@@ -146,6 +150,13 @@ data class StreamSource(
     /** Provider chapter boundary used by the native player for automatic intro skipping. */
     val introStartMs: Long? = null,
     val introEndMs: Long? = null,
+    /**
+     * Expected on-demand runtime from the title provider, when known. This is
+     * metadata, not a claim that the source is playable: the player compares
+     * it with the duration reported by the selected embed so a short preview
+     * cannot be mistaken for the full title.
+     */
+    val expectedDurationMs: Long? = null,
 )
 
 enum class StreamKind { Hls, Mp4, Dash, DirectEmbed }

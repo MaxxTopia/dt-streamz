@@ -3,6 +3,7 @@ package com.dt.streamz.scraper.vidsrc
 import android.util.Log
 import com.dt.streamz.data.CatalogVisibility
 import com.dt.streamz.data.Episode
+import com.dt.streamz.data.KnownTitleAvailability
 import com.dt.streamz.data.MediaKind
 import com.dt.streamz.data.SearchResult
 import com.dt.streamz.data.StreamKind
@@ -131,6 +132,7 @@ class VidSrcProvider(
                 poster = poster,
                 year = year,
                 kind = kind,
+                availabilityNote = KnownTitleAvailability.noteFor(title),
             )
             cache[imdbId] = CachedResult(result)
             results += result
@@ -183,7 +185,12 @@ class VidSrcProvider(
 
         val episodes = when (kind) {
             MediaKind.Movie -> listOf(
-                Episode(id = "movie", number = 1, title = "Watch"),
+                Episode(
+                    id = "movie",
+                    number = 1,
+                    title = "Watch",
+                    runtimeSeconds = metadata?.runtimeSeconds,
+                ),
             )
             MediaKind.Series, MediaKind.Anime -> fetchTvEpisodes(title, titleId)
                 ?: (1..SYNTHETIC_EPISODE_COUNT).map { n ->
@@ -197,6 +204,7 @@ class VidSrcProvider(
             episodes.first().title == null
 
         val qualityNote = if (kind == MediaKind.Movie) camWarningFor(titleId, year) else null
+        val availabilityNote = KnownTitleAvailability.noteFor(title)
 
         val result = TitleDetails(
             providerId = id,
@@ -214,6 +222,7 @@ class VidSrcProvider(
             kind = kind,
             episodes = episodes,
             qualityNote = qualityNote,
+            availabilityNote = availabilityNote,
         )
         // Hydrate the in-memory cache for the next resume/episode action, but
         // only after the canonical type check above has passed.
@@ -225,6 +234,7 @@ class VidSrcProvider(
                 poster = poster,
                 year = year,
                 kind = kind,
+                availabilityNote = availabilityNote,
             ),
         )
         result
@@ -367,9 +377,12 @@ class VidSrcProvider(
             return@withContext emptyList()
         }
 
+        val expectedDurationMs = episode.runtimeSeconds?.times(1000L)
+
         fun src(label: String, url: String) = StreamSource(
             url = url, kind = StreamKind.DirectEmbed, serverLabel = label,
             headers = mapOf("Referer" to "https://${runCatching { java.net.URI(url).host }.getOrNull().orEmpty()}/"),
+            expectedDurationMs = expectedDurationMs,
         )
 
         val out = mutableListOf<StreamSource>()
@@ -384,7 +397,9 @@ class VidSrcProvider(
                 } else {
                     VidNestNativeResolver.resolveMovieWithReason(tid)
                 }
-                nativeResolution.source?.let(out::add)
+                nativeResolution.source?.let {
+                    out += it.copy(expectedDurationMs = expectedDurationMs)
+                }
                 if (nativeResolution.suppressUnverifiedFallback) {
                     nativeIncident = true
                     val reason = nativeResolution.failureReason

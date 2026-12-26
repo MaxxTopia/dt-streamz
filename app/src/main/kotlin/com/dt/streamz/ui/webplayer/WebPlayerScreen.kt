@@ -70,7 +70,7 @@ import com.dt.streamz.DtApplication
 import com.dt.streamz.adblock.HostBlocker
 import com.dt.streamz.data.StreamSource
 import com.dt.streamz.diag.DebugLog
-import com.dt.streamz.playback.isShortPreviewDuration
+import com.dt.streamz.playback.isRejectedPreviewDuration
 import com.dt.streamz.playback.shortPreviewFailureMessage
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -306,6 +306,9 @@ fun WebPlayerScreen(
     // reports the position back to Continue Watching when the element exposes
     // currentTime/duration.
     startPositionMs: Long = 0,
+    // Provider runtime metadata used to reject a short preview or incomplete
+    // embed before it is presented as the full title.
+    expectedDurationMs: Long? = null,
     onProgress: (positionMs: Long, durationMs: Long) -> Unit = { _, _ -> },
     // Related-video resolver for YouTube autoplay. Given the current videoId,
     // returns related IDs (most-relevant first). Only used for `ytembed://`
@@ -496,9 +499,9 @@ fun WebPlayerScreen(
             delay(WEB_PROGRESS_SAVE_INTERVAL_MS)
             val webView = webViewRef ?: return@LaunchedEffect
             val progress = readWebProgress(webView) ?: continue
-            if (isShortPreviewDuration(progress.durationMs)) {
+            if (isRejectedPreviewDuration(progress.durationMs, expectedDurationMs)) {
                 lastShortPreviewDurationMs = progress.durationMs
-                val reason = shortPreviewFailureMessage(progress.durationMs)
+                val reason = shortPreviewFailureMessage(progress.durationMs, expectedDurationMs)
                 DebugLog.w(
                     TAG,
                     "rejecting short preview duration=${progress.durationMs}ms mirror=$mirrorIndex",
@@ -667,9 +670,9 @@ fun WebPlayerScreen(
             val probe = probeForPlayer(wv)
             val signal = probe.signal
             lastSignal = signal
-            if (isShortPreviewDuration(probe.durationMs)) {
+            if (isRejectedPreviewDuration(probe.durationMs, expectedDurationMs)) {
                 lastShortPreviewDurationMs = probe.durationMs
-                val reason = shortPreviewFailureMessage(probe.durationMs)
+                val reason = shortPreviewFailureMessage(probe.durationMs, expectedDurationMs)
                 DebugLog.w(
                     TAG,
                     "rejecting short preview duration=${probe.durationMs}ms mirror=$mirrorIndex",
@@ -728,7 +731,7 @@ fun WebPlayerScreen(
             DebugLog.w(TAG, "exhausted ${totalMirrors} mirrors — last signal=$lastSignal")
             if (!isVidNestUrl(activeUrl)) DeadHostRegistry.markIfHost(activeUrl)
             val previewNote = lastShortPreviewDurationMs?.let { durationMs ->
-                "\n\nA checked source was rejected: ${shortPreviewFailureMessage(durationMs)}"
+                "\n\nA checked source was rejected: ${shortPreviewFailureMessage(durationMs, expectedDurationMs)}"
             }.orEmpty()
             loadState = LoadState.Failed(
                 "Couldn't play this title — none of the mirrors delivered video. " +
@@ -760,9 +763,9 @@ fun WebPlayerScreen(
             val wv = webViewRef ?: return@LaunchedEffect
             val probe = probeForPlayer(wv)
             val signal = probe.signal
-            if (isShortPreviewDuration(probe.durationMs)) {
+            if (isRejectedPreviewDuration(probe.durationMs, expectedDurationMs)) {
                 lastShortPreviewDurationMs = probe.durationMs
-                val reason = shortPreviewFailureMessage(probe.durationMs)
+                val reason = shortPreviewFailureMessage(probe.durationMs, expectedDurationMs)
                 DebugLog.w(
                     TAG,
                     "rejecting short preview after start duration=${probe.durationMs}ms mirror=$mirrorIndex",

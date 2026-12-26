@@ -1029,6 +1029,22 @@ internal fun PosterCard(
                         )
                     }
                 }
+                if (!result.availabilityNote.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xFF8A5A00).copy(alpha = 0.92f))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "SOURCE PENDING",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
+                    }
+                }
             }
         }
         Text(

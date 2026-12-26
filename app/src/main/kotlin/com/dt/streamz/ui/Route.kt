@@ -16,6 +16,7 @@ sealed interface Route {
         val titleId: String? = null,
         val episodeId: String? = null,
         val startPositionMs: Long = 0,
+        val expectedDurationMs: Long? = null,
     ) : Route
     data class Player(
         val url: String,
@@ -62,6 +63,7 @@ sealed interface Route {
         val titleId: String? = null,
         val episodeId: String? = null,
         val startPositionMs: Long = 0,
+        val expectedDurationMs: Long? = null,
         val subtitles: List<SubtitleTrack> = emptyList(),
         // Per-source caption preference. YouTube still applies its own
         // remembered off-by-default behavior in DtApp.
@@ -112,6 +114,7 @@ sealed interface Route {
         val titleId: String? = null,
         val episodeId: String? = null,
         val startPositionMs: Long = 0,
+        val expectedDurationMs: Long? = null,
         // English Dub embeds can carry an English text track that the provider
         // marks DEFAULT. The WebView applies this preference on that source.
         val captionsDefaultOn: Boolean = true,

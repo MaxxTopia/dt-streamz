@@ -2,6 +2,7 @@ package com.dt.streamz.scraper.tmdb
 
 import android.util.Log
 import com.dt.streamz.data.Episode
+import com.dt.streamz.data.KnownTitleAvailability
 import com.dt.streamz.data.MediaKind
 import com.dt.streamz.data.SearchResult
 import com.dt.streamz.data.StreamKind
@@ -109,7 +110,14 @@ class TmdbProvider : Provider {
             ?.take(4)?.toIntOrNull()
 
         val episodes = if (isMovie) {
-            listOf(Episode(id = "movie", number = 1, title = "Watch"))
+            listOf(
+                Episode(
+                    id = "movie",
+                    number = 1,
+                    title = "Watch",
+                    runtimeSeconds = obj["runtime"]?.jsonPrimitive?.intOrNull?.times(60),
+                ),
+            )
         } else {
             fetchTvEpisodes(tmdbId, obj)
         }
@@ -127,6 +135,7 @@ class TmdbProvider : Provider {
             qualityNote = if (isMovie && year != null && year >= java.time.LocalDate.now().year)
                 "⚠ recent release ($year) — embed may be CAM/TS quality"
             else null,
+            availabilityNote = KnownTitleAvailability.noteFor(title),
         )
     }
 
@@ -145,9 +154,11 @@ class TmdbProvider : Provider {
         // failing with ERR_NAME_NOT_RESOLVED / SSL. Rebuilt from hosts
         // verified reachable, front-loading vidlink (clean TMDb-native
         // player) the same way VidSrcProvider was fixed.
+        val expectedDurationMs = episode.runtimeSeconds?.times(1000L)
         fun src(label: String, url: String, referer: String) =
             StreamSource(url = url, kind = StreamKind.DirectEmbed, serverLabel = label,
-                headers = mapOf("Referer" to referer))
+                headers = mapOf("Referer" to referer),
+                expectedDurationMs = expectedDurationMs)
         // Resolve through the same first-party, popup-free VidNest route used
         // by the web APKBox. Only a manifest plus a real first segment is
         // admitted; the old embed mirrors remain a bounded last resort.
@@ -163,7 +174,7 @@ class TmdbProvider : Provider {
             src("vidlink", "https://vidlink.pro/tv/$tmdbId/$season/$ep", "https://vidlink.pro/"),
             src("vidsrc.mov", "https://vidsrc.mov/embed/tv/$tmdbId/$season/$ep", "https://vidsrc.mov/"),
         )
-        return listOfNotNull(native) + embeds
+        return listOfNotNull(native?.copy(expectedDurationMs = expectedDurationMs)) + embeds
     }
 
     // --- internals ---
@@ -206,6 +217,7 @@ class TmdbProvider : Provider {
                 year = year,
                 kind = if (mediaType == "movie") MediaKind.Movie else MediaKind.Series,
                 backdrop = backdrop,
+                availabilityNote = KnownTitleAvailability.noteFor(title),
             )
         }
     }

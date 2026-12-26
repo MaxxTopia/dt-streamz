@@ -231,6 +231,14 @@ private fun Loaded(
                         color = Color(0xFFFFB74D),
                     )
                 }
+                if (!details.availabilityNote.isNullOrBlank()) {
+                    Text(
+                        text = details.availabilityNote,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFFFB74D),
+                        maxLines = 3,
+                    )
+                }
                 if (!details.synopsis.isNullOrBlank()) {
                     ExpandableSynopsis(details.synopsis)
                 }
@@ -240,10 +248,10 @@ private fun Loaded(
                     // Resume button, never an "Episodes (1)" list.
                     val ep = details.episodes.firstOrNull()
                     if (ep != null) {
-                        val label = if (resume != null) {
-                            "▶ Resume  ·  ${formatClock(resume.positionMs)}"
-                        } else {
-                            "▶ Play"
+                        val label = when {
+                            details.availabilityNote != null -> "▶ Check source"
+                            resume != null -> "▶ Resume  ·  ${formatClock(resume.positionMs)}"
+                            else -> "▶ Play"
                         }
                         PrimaryPlayButton(label) { onPlay(resume?.episode ?: ep) }
                     } else {

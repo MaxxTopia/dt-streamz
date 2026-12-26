@@ -834,6 +834,7 @@ fun DtApp() {
                     twitchChannel = r.twitchChannel,
                     isLive = r.isLive,
                     startPositionMs = r.startPositionMs,
+                    expectedDurationMs = r.expectedDurationMs,
                     audioUrl = r.audioUrl,
                     dashManifest = r.dashManifest,
                     audioDashManifest = r.audioDashManifest,
@@ -1034,6 +1035,7 @@ fun DtApp() {
                     fallbacks = r.fallbacks,
                     captionsDefaultOn = r.captionsDefaultOn,
                     startPositionMs = r.startPositionMs,
+                    expectedDurationMs = r.expectedDurationMs,
                     onProgress = { posMs, durMs ->
                         val pid = r.providerId
                         val tid = r.titleId
@@ -1473,6 +1475,7 @@ private fun playRouteFor(
         titleId = titleId,
         episodeId = episodeId,
         startPositionMs = startPositionMs,
+        expectedDurationMs = source.expectedDurationMs,
         fallbacks = siblings
             .dropWhile { it.url != source.url }
             .drop(1)
@@ -1532,6 +1535,7 @@ private fun playRouteFor(
             titleId = titleId,
             episodeId = episodeId,
             startPositionMs = startPositionMs,
+            expectedDurationMs = source.expectedDurationMs,
             captionsDefaultOn = source.captionsDefaultOn,
         )
     }

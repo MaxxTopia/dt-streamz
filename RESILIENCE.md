@@ -30,6 +30,43 @@ The physical VSeeBox smoke test remains user-owned: open a movie, a series
 episode, and an anime episode; confirm controls and duration; wait long enough
 to catch buffering; and confirm no popup or external window appears.
 
+## 2026-12-26 Doomsday catalog admission and preview guard (release candidate v0.4.130)
+
+- Scope: keep `Avengers: Doomsday` (2026) searchable without presenting a
+  short preview as the full movie. TMDb reports a 152-minute runtime; the first
+  reachable browser route reported only 15 minutes, the native route returned
+  the shared provider-paused 503, and the second browser route ended at HTTP
+  404.
+- Change: carry known movie runtime metadata through `StreamSource`, native
+  Media3, and WebView routes. A finite source is rejected when it is below the
+  five-minute floor or below half of the known title runtime. The failure names
+  the exact source duration and expected title duration, then preserves the
+  bounded fallback and source picker. Unknown-duration embeds remain eligible.
+- Change: add a small explicit availability note for this title. Search and
+  browse cards show `SOURCE PENDING`; the details page explains that no
+  full-length route has passed the current checks, and the action becomes
+  `Check source` so the user can recheck later without a false playability
+  promise. This is a catalog status note, not a playback allow/deny list.
+- Verification: targeted duration and availability tests passed, followed by
+  `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`,
+  `:app:assembleRelease`, `git diff --check`, and the shipped-script ASCII
+  scan. The final `0.4.130-debug` APK (versionCode 144) launched on the
+  existing API-30 `Television_1080p` emulator. D-pad verification opened the
+  exact result, showed the badge and pending note, activated `Check source`,
+  rejected the 15:00 preview with the 2:32:00 explanation, opened the source
+  picker, and returned with BACK. No provider popup was opened.
+- Release state: the candidate is built locally and installed on the emulator;
+  commit, tag, push, GitHub Actions publication, and physical VSeeBox
+  acceptance are still pending. The pre-existing root `build.gradle.kts`
+  line-ending change is unrelated and must remain unstaged.
+- Known limitation: no current route returned a verified full-length source for
+  this movie. A preview or HTTP 200 page shell is not playback proof. The
+  emulator result does not establish physical VSeeBox DNS, provider
+  availability on the user's network, remote feel, or sustained playback.
+- Best next move: publish this guarded catalog change, then install it on the
+  physical VSeeBox and recheck the title later if an authorized full-length
+  source becomes available.
+
 ## v0.4.108 native APKBox playback checkpoint (2026-10-15)
 
 - Root cause for the reported Avatar failure was provider-page playback: the

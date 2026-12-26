@@ -77,7 +77,7 @@ import com.dt.streamz.data.AudioOption
 import com.dt.streamz.data.StreamKind
 import com.dt.streamz.data.SubtitleTrack
 import com.dt.streamz.diag.DebugLog
-import com.dt.streamz.playback.isShortPreviewDuration
+import com.dt.streamz.playback.isRejectedPreviewDuration
 import com.dt.streamz.playback.shortPreviewFailureMessage
 import com.dt.streamz.ui.twitchchat.TwitchChatOverlay
 import kotlinx.coroutines.delay
@@ -159,6 +159,7 @@ fun PlayerScreen(
     // stream starts a few seconds behind the edge instead of stalling on it.
     isLive: Boolean = false,
     startPositionMs: Long = 0,
+    expectedDurationMs: Long? = null,
     audioUrl: String? = null,
     // Pre-built DASH manifests (YouTube wrapped-progressive). When non-null the
     // matching track is played via DashMediaSource (ranged segment GETs) instead
@@ -344,10 +345,10 @@ fun PlayerScreen(
         fun rejectShortPreviewIfNeeded(): Boolean {
             if (live || rejectedShortPreview) return rejectedShortPreview
             val duration = exoPlayer.duration
-            if (!isShortPreviewDuration(duration)) return false
+            if (!isRejectedPreviewDuration(duration, expectedDurationMs)) return false
 
             rejectedShortPreview = true
-            val reason = shortPreviewFailureMessage(duration)
+            val reason = shortPreviewFailureMessage(duration, expectedDurationMs)
             exoPlayer.playWhenReady = false
             rebufferChoiceVisible = false
             optionsOpen = false
