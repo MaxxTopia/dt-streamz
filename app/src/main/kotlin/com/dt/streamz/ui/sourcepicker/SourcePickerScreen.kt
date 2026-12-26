@@ -131,7 +131,7 @@ fun SourcePickerScreen(
             if (dubSources.isEmpty() || subSources.isEmpty()) {
                 val availability = when {
                     dubSources.isEmpty() && subSources.isNotEmpty() ->
-                        "No verified English dub route is available for this episode. Japanese + Sub is available."
+                        "English Dub providers returned no video for this episode. Japanese + Sub is available."
                     subSources.isEmpty() && dubSources.isNotEmpty() ->
                         "No verified Japanese + Subtitle route is available for this episode. English Dub is available."
                     else -> null

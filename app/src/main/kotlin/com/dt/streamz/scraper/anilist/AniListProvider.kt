@@ -32,6 +32,21 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
+ * Anisrc embeds its player configuration in HTML. A page can return HTTP 200
+ * while explicitly declaring that it has no playable media, so status alone
+ * is not enough to decide whether to advertise the route.
+ */
+internal fun anisrcHasExplicitlyEmptySources(html: String): Boolean {
+    val decoded = html
+        .replace("&quot;", "\"", ignoreCase = true)
+        .replace("&#34;", "\"", ignoreCase = true)
+        .replace("&#x22;", "\"", ignoreCase = true)
+        .replace("&#39;", "'", ignoreCase = true)
+        .replace("&#x27;", "'", ignoreCase = true)
+    return Regex("""[\"']sources[\"']\s*:\s*\[\s*]""").containsMatchIn(decoded)
+}
+
+/**
  * Anime via AniList (metadata) + the native first-party HLS relay (playback).
  * This sidesteps the Cloudflare wall that killed the scraping providers
  * (animekai and AllAnime both returned 403 from the box's IP) and keeps the
@@ -253,21 +268,34 @@ class AniListProvider : Provider {
             subResolution.source?.let(::add)
             addAll(subResolution.fallbackSources)
         }
-        val anisrcDub = anisrcSource(titleId, ep, "dub")
-        val anisrcSub = anisrcSource(titleId, ep, "sub")
+        // Check both browser-player pages in parallel. Anisrc may return a
+        // successful HTML response whose embedded config has sources:[]; do
+        // not advertise that known-empty route in the audio picker.
+        val (anisrcDub, anisrcSub) = coroutineScope {
+            val dub = async { anisrcSource(titleId, ep, "dub") }
+            val sub = async { anisrcSource(titleId, ep, "sub") }
+            dub.await() to sub.await()
+        }
         val dubSources = nativeDubSources + listOfNotNull(anisrcDub)
         val subSources = nativeSubSources + listOfNotNull(anisrcSub)
         val nativeDub = nativeDubSources.firstOrNull()
         val nativeSub = nativeSubSources.firstOrNull()
         val availableDub = dubSources.firstOrNull()
         val availableSub = subSources.firstOrNull()
+        val routeKinds = buildList {
+            if (nativeDub != null || nativeSub != null) add("native")
+            if (anisrcDub != null || anisrcSub != null) add("Anisrc")
+        }
+        val audioKinds = buildList {
+            if (availableDub != null) add("Dub")
+            if (availableSub != null) add("Sub")
+        }.joinToString("/")
         DebugLog.i(
             TAG,
             "streams($titleId ep=$ep) -> " +
-                if (availableDub != null || availableSub != null) {
-                    "${if (nativeDub != null || nativeSub != null) "native + " else ""}Anisrc-capable Dub/Sub"
-                }
-                else "no playable source",
+                if (audioKinds.isNotEmpty()) {
+                    "${routeKinds.joinToString(" + ")} $audioKinds"
+                } else "no playable source",
         )
         if (availableDub == null && availableSub == null) {
             val reasons = buildList {
@@ -317,7 +345,7 @@ class AniListProvider : Provider {
      * playlist. The app opens this through the existing hardened WebView so
      * ad/redirect gates and controller-safe error handling remain centralized.
      */
-    private fun anisrcSource(
+    private suspend fun anisrcSource(
         titleId: String,
         episodeNumber: Int,
         audio: String,
@@ -329,6 +357,35 @@ class AniListProvider : Provider {
             .appendQueryParameter("autoplay", "1")
             .build()
             .toString()
+        val explicitlyEmpty = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(ANISRC_PREFLIGHT_TIMEOUT_MS + 250L) {
+                runCatching {
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("Accept", "text/html")
+                        .header("User-Agent", Http.DESKTOP_UA)
+                        .build()
+                    val client = Http.client.newBuilder()
+                        .connectTimeout(ANISRC_PREFLIGHT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        .readTimeout(ANISRC_PREFLIGHT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        .callTimeout(ANISRC_PREFLIGHT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            false
+                        } else {
+                            anisrcHasExplicitlyEmptySources(response.body?.string().orEmpty())
+                        }
+                    }
+                }.onFailure {
+                    DebugLog.w(TAG, "Anisrc preflight failed for $titleId ep=$episodeNumber audio=$audio: ${it.message}")
+                }.getOrDefault(false)
+            }
+        } == true
+        if (explicitlyEmpty) {
+            DebugLog.w(TAG, "Anisrc has no verified source for $titleId ep=$episodeNumber audio=$audio")
+            return null
+        }
         return StreamSource(
             url = url,
             kind = StreamKind.DirectEmbed,
@@ -530,6 +587,7 @@ class AniListProvider : Provider {
         private const val TAG = "AniList"
         private const val API = "https://graphql.anilist.co"
         private const val MAL_ID_LOOKUP_TIMEOUT_MS = 1_200L
+        private const val ANISRC_PREFLIGHT_TIMEOUT_MS = 2_000L
         private val JSON_MEDIA = "application/json".toMediaType()
         private val cache = mutableMapOf<String, SearchResult>()
 
