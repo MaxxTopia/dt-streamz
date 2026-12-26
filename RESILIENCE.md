@@ -1980,3 +1980,81 @@ episode with the native English route, Anisrc fallback, repeated 10-second
 seeks, and Retry / Change source / Back using the remote in normal and mouse
 modes. Record whether any remaining skips are app-side or provider-side before
 changing the playback policy again.
+
+## 2026-12-26 Private-session catalog and movie/TV route recovery (released v0.4.128)
+
+This patch addresses two separate failure modes reported for older movie and
+TV records. First, a shared movie/TV provider incident was observed directly
+through the configured native canary: HTTP 503 `provider_circuit_open` with a
+cooldown, and HTTP 403 rate-limited responses in the native resolver logs.
+That is the cause of the old "rate limits hit" dead end for titles such as
+Bikini Royale; it is not evidence that the title is absent from the catalog.
+
+Second, the deliberate-search-only catalog policy was expanded for the
+requested older/private titles and named sequel or parody families. Those
+records remain out of browse shelves, For You, and ordinary suggestions. When
+the user turns on **Pause For You learning**, the Movies, TV, Anime, and global
+Search surfaces show a clear private-session marker and allow a typed title
+substring or close title wording to reveal the matching search-only record.
+Pausing recommendations does not alter browse behavior or write new interest
+history.
+
+### Route behavior
+
+`VidSrcProvider` no longer throws immediately when the native resolver reports
+the shared provider circuit or rate-limit incident. It preserves the incident
+reason in diagnostics and attempts the existing guarded browser routes through
+`WebPlayer` instead. Those routes still use the app's HTTPS, host, redirect,
+media-probe, and ad-block policies. The UI therefore gives the viewer a chance
+to recover on a different route instead of presenting a rate-limit-only dead
+end, while the final error still names what failed and how many mirrors were
+tried. This is a code change and therefore a REBUILD-class recovery, not a
+remote hotfix. A future remote route-health/kill-switch config could disable a
+failing native route without an APK release, but it is not part of this patch.
+
+This does not manufacture a media source. A searchable record can still have
+no currently playable upstream, a provider can return "media not found," or a
+browser mirror can be blocked/rate-limited. In that case the app should keep
+Retry, Back, and Choose server usable and expose the precise failure instead of
+claiming that the title works.
+
+### Verification and current state
+
+- `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`, and
+  `:app:assembleRelease` passed after the final private-search and fallback
+  changes. `git diff --check` also passed; only the expected line-ending
+  warnings for the dirty Windows worktree were emitted.
+- The existing API-30 `Television_1080p` emulator was reused; no second AVD
+  was created. The debug APK reports `0.4.128-debug (build 142)`.
+- On the emulator, Settings showed `Pause For You learning` ON with the new
+  private-search explanation. Movies showed `Private session · expanded title
+  search is on`. Searching `bikini` returned Bikini Royale; searching
+  `bikini jones` returned Bikini Jones and the Temple of Eros. This proves the
+  visibility and private-session search path, not provider playback.
+- A playback smoke for Bikini Royale reached the new guarded fallback path.
+  The native route was paused by the shared incident, then the two guarded
+  browser mirrors were tried. One returned media-not-found and the other
+  returned a provider/content-block page, so no playable video was proven for
+  that title during this run. The app's Retry, Back, and Choose server controls
+  were present and accessible in the failure overlay.
+- Release state: versionCode 142/versionName 0.4.128 is committed as `88afb54`,
+  tagged `v0.4.128`, and pushed to `main`. GitHub Actions run `51871674678`
+  completed successfully, and the public GitHub Release is non-draft and
+  non-prerelease at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.128`. Its
+  published `dt-streamz.apk` asset has digest
+  `sha256:2e34c1ede9ef1d6d8788f074e7448d6b9846d7e3a2a196981ed3771329fdc762`.
+- The pre-existing root `build.gradle.kts` line-ending-only change remains
+  untouched and unstaged; it is not part of v0.4.128.
+- Physical VSeeBox playback, SuperBox remote navigation, user-network/DNS
+  behavior, and long-watch stability remain unverified. Provider-side source
+  availability for Tarzeena, Bikini Royale, Bikini Jones, and the additional
+  private-session titles also remains an external dependency.
+
+### Best next move
+
+Install v0.4.128 on the physical VSeeBox and choose one affected title. Test
+fresh start, Retry, Back, Choose server, and remote navigation through a short
+buffer or provider failure. If playback still fails, capture the exact title,
+route label, and final reason. That separates a missing or rate-limited
+upstream from a box/WebView/remote defect before another release is attempted.
