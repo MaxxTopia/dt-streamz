@@ -1,6 +1,7 @@
 package com.dt.streamz.scraper.vidsrc
 
 import android.util.Log
+import com.dt.streamz.data.CatalogVisibility
 import com.dt.streamz.data.Episode
 import com.dt.streamz.data.MediaKind
 import com.dt.streamz.data.SearchResult
@@ -99,15 +100,26 @@ class VidSrcProvider(
             val title = obj["l"]?.jsonPrimitive?.contentOrNull ?: continue
             // IMDb's movie/video/TV movie buckets also contain short
             // promo/clip records and entries that do not resolve to a
-            // canonical TMDb movie. Keep those out of search so the user is
-            // not sent to an unplayable one-minute preview or the wrong
-            // media-type route. The actual stream admission still happens in
-            // streams() before playback.
+            // canonical TMDb movie. Keep ordinary records out of search so
+            // the user is not sent to an unplayable one-minute preview or the
+            // wrong media-type route. Deliberate private-session titles may
+            // remain searchable when IMDb is the only identity available; the
+            // actual stream admission still happens in streams() before
+            // playback.
             if (kind == MediaKind.Movie) {
-                val tmdb = findTmdb(imdbId) ?: continue
-                if (tmdb.first != "movie") continue
-                val metadata = fetchTmdbMetadata(tmdb.first, tmdb.second) ?: continue
-                if (!isAdmissibleMovieRuntime(metadata.runtimeSeconds)) continue
+                val tmdb = findTmdb(imdbId)
+                if (tmdb == null) {
+                    // Some older/private catalog records have a valid IMDb
+                    // identity but no TMDb row. Keep them searchable only when
+                    // the title has already passed the deliberate-search
+                    // visibility policy; streams() can still try the guarded
+                    // IMDb embed fallback using the cached result.
+                    if (!CatalogVisibility.isSearchOnlyTitle(title)) continue
+                } else {
+                    if (tmdb.first != "movie") continue
+                    val metadata = fetchTmdbMetadata(tmdb.first, tmdb.second) ?: continue
+                    if (!isAdmissibleMovieRuntime(metadata.runtimeSeconds)) continue
+                }
             }
             val year = (obj["y"] as? kotlinx.serialization.json.JsonPrimitive)
                 ?.contentOrNull?.toIntOrNull()
@@ -362,6 +374,7 @@ class VidSrcProvider(
 
         val out = mutableListOf<StreamSource>()
         val isAnime = kind == MediaKind.Anime || imdb.lowercase().contains("anime") || imdb.lowercase().contains("naruto")
+        var nativeIncident = false
 
         if (tmdb != null) {
             val tid = tmdb.second
@@ -373,28 +386,36 @@ class VidSrcProvider(
                 }
                 nativeResolution.source?.let(out::add)
                 if (nativeResolution.suppressUnverifiedFallback) {
+                    nativeIncident = true
                     val reason = nativeResolution.failureReason
                         ?: "The shared movie/TV playback route is temporarily unavailable. Retry in a moment."
-                    Log.w(TAG, "suppressing unverified movie/TV fallback imdb=$imdb: $reason")
-                    error(reason)
+                    // Keep the incident reason in diagnostics, but do not
+                    // strand the user on a dead-end error screen. The two
+                    // browser routes below still pass through WebPlayer's
+                    // HTTPS/host/redirect/media-probe policy and can recover
+                    // while the native provider circuit is cooling down.
+                    Log.w(TAG, "native movie/TV route paused; trying guarded browser fallbacks imdb=$imdb: $reason")
                 }
             }
             if (isAnime) {
-                out += src("vidlink", "https://vidlink.pro/tv/$tid/$season/$number")
+                out += src(browserLabel("vidlink", nativeIncident), "https://vidlink.pro/tv/$tid/$season/$number")
             } else if (isTv) {
-                out += src("vidlink", "https://vidlink.pro/tv/$tid/$season/$number")
+                out += src(browserLabel("vidlink", nativeIncident), "https://vidlink.pro/tv/$tid/$season/$number")
             } else {
-                out += src("vidlink", "https://vidlink.pro/movie/$tid")
+                out += src(browserLabel("vidlink", nativeIncident), "https://vidlink.pro/movie/$tid")
             }
         }
         // IMDB-accepting live mirrors
         if (isTv) {
-            out += src("vidsrc.mov", "https://vidsrc.mov/embed/tv/$imdb/$season/$number")
+            out += src(browserLabel("vidsrc.mov", nativeIncident), "https://vidsrc.mov/embed/tv/$imdb/$season/$number")
         } else {
-            out += src("vidsrc.mov", "https://vidsrc.mov/embed/movie/$imdb")
+            out += src(browserLabel("vidsrc.mov", nativeIncident), "https://vidsrc.mov/embed/movie/$imdb")
         }
         out
     }
+
+    private fun browserLabel(base: String, nativeIncident: Boolean): String =
+        if (nativeIncident) "$base · guarded fallback" else base
 
     private fun mediaKindFor(mediaType: String?): MediaKind? = when (mediaType) {
         "movie" -> MediaKind.Movie

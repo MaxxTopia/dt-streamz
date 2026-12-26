@@ -78,6 +78,9 @@ fun SearchScreen(
     // Keeps catalog tabs from querying providers that do not belong to their
     // surface. The global Search tab uses this to keep YouTube in its own tab.
     providerFilter: (Provider) -> Boolean = { true },
+    // When For You learning is paused, the user is in a private session. That
+    // widens only deliberate search/type-ahead; browse shelves stay clean.
+    privateSession: Boolean = false,
     placeholder: String = "🔍  Search anime, movies, TV…",
     // Shown when no search is active (Idle). The Anime/Movies/TV tabs pass their
     // browse rows here so the tab is "search bar on top, browse below" and only
@@ -85,8 +88,8 @@ fun SearchScreen(
     idleContent: (@Composable () -> Unit)? = null,
 ) {
     val vm: SearchViewModel = viewModel(
-        key = "search:$scopeKey",
-        factory = SearchViewModel.Factory(registry, resultFilter, providerFilter),
+        key = "search:$scopeKey:${if (privateSession) "private" else "normal"}",
+        factory = SearchViewModel.Factory(registry, resultFilter, providerFilter, privateSession),
     )
     val query by vm.query.collectAsState()
     val state by vm.state.collectAsState()
@@ -158,6 +161,13 @@ fun SearchScreen(
             onClick = { editorOpen = true },
             focusRequester = searchBarFocus,
         )
+        if (privateSession) {
+            Text(
+                text = "Private session · expanded title search is on",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
 
         when (val s = state) {
             SearchState.Idle -> {
@@ -203,7 +213,9 @@ fun SearchScreen(
                 editorOpen = false
             },
             suggestionsProvider = suggestProvider?.let { p -> { q ->
-                p.suggest(q).filter { label -> CatalogVisibility.isSuggestionVisible(q, label) }
+                p.suggest(q).filter { label ->
+                    CatalogVisibility.isSuggestionVisible(q, label, allowSearchOnly = privateSession)
+                }
             } },
             recentSearches = recentSearches,
         )

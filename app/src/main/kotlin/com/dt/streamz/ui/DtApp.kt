@@ -1161,6 +1161,7 @@ private fun TabsDestination(
     val ctx = LocalContext.current
     val app = ctx.applicationContext as DtApplication
     val scraperConfig by app.scraperConfig.config.collectAsState()
+    val privateSession = app.interests.isLearningPaused()
 
     val tabTint = tabTintFor(selected)
     val bgColor = MaterialTheme.colorScheme.background
@@ -1272,6 +1273,7 @@ private fun TabsDestination(
                 kindFilter = { it == MediaKind.Anime },
                 providerFilter = { it.id == CANONICAL_ANILIST_PROVIDER_ID },
                 resultFilter = { it.kind == MediaKind.Anime && it.providerId == CANONICAL_ANILIST_PROVIDER_ID },
+                privateSession = privateSession,
                 placeholder = "🔍  Search anime…",
                 idleContent = {
                     HomeScreen(
@@ -1300,6 +1302,7 @@ private fun TabsDestination(
                 scopeKey = "movies",
                 kindFilter = { it == MediaKind.Movie },
                 resultFilter = { it.kind == MediaKind.Movie && it.providerId != "youtube" },
+                privateSession = privateSession,
                 placeholder = "🔍  Search movies…",
                 idleContent = {
                     HomeScreen(
@@ -1335,6 +1338,7 @@ private fun TabsDestination(
                 scopeKey = "tv",
                 kindFilter = { it == MediaKind.Series },
                 resultFilter = { it.kind == MediaKind.Series && it.providerId != "youtube" },
+                privateSession = privateSession,
                 placeholder = "🔍  Search TV shows…",
                 idleContent = {
                     HomeScreen(
@@ -1394,6 +1398,7 @@ private fun TabsDestination(
                 onOpenTitle = onOpenTitle,
                 providerFilter = { !it.supportsYouTube },
                 resultFilter = { it.providerId != "youtube" },
+                privateSession = privateSession,
             )
             Section.Settings -> SettingsScreen(remoteConfig = scraperConfig)
         }

@@ -111,9 +111,10 @@ object VidNestNativeResolver {
     )
 
     /**
-     * Native movie/TV resolution also carries an incident signal. A shared
-     * resolver outage must not fall through to an unverified WebView wrapper:
-     * that only replaces a clear provider error with an ad/extension page.
+     * Native movie/TV resolution also carries an incident signal. Callers must
+     * keep this separate from an ordinary title miss: an incident can trigger
+     * a guarded browser fallback, while an unverified result must never be
+     * treated as a native source.
      */
     data class MovieTvResolution(
         val source: StreamSource? = null,

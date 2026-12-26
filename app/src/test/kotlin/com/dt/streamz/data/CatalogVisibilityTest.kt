@@ -38,6 +38,75 @@ class CatalogVisibilityTest {
     }
 
     @Test
+    fun privateSessionCanSearchHiddenTitlesWithoutChangingBrowsePolicy() {
+        val requested = listOf(
+            result("Bikini Royale"),
+            result("Bikini Jones and the Temple of Eros"),
+            result("Sexy Wives Sindrome"),
+            result("Busty Cops 2"),
+            result("The Bare Wench Project"),
+            result("Hypnotika"),
+            result("Feel"),
+        )
+
+        assertTrue(requested.all(CatalogVisibility::isSearchOnly))
+        assertTrue(CatalogVisibility.filterBrowse(requested).isEmpty())
+        assertTrue(CatalogVisibility.filterExplicitSearch("bikini", requested).isEmpty())
+        assertEquals(
+            requested.take(2),
+            CatalogVisibility.filterExplicitSearch("bikini", requested, allowSearchOnly = true),
+        )
+        assertFalse(CatalogVisibility.isSuggestionVisible("bikini", "Bikini Royale"))
+        assertTrue(
+            CatalogVisibility.isSuggestionVisible(
+                "bikini",
+                "Bikini Royale",
+                allowSearchOnly = true,
+            ),
+        )
+    }
+
+    @Test
+    fun requestedPrivateSessionTitlesStaySearchOnly() {
+        val requestedTitles = listOf(
+            "Sexy Wives Sindrome",
+            "Sexy Wives Sinsations",
+            "Housewives from Another World",
+            "The Sex Spa",
+            "The Sex Substitute",
+            "The Client List",
+            "Rub & Tug",
+            "Full Body Massage",
+            "Feel",
+            "Busty Cops 2",
+            "Busty Cops Go Hawaiian",
+            "Busty Cops and the Jewel of Denial",
+            "The Bare Wench Project",
+            "Scared Topless",
+            "Nymphs of Mystery Mountain",
+            "The Witches of Breastwick",
+            "The Devil Wears Nada",
+            "Cleavagefield",
+            "The Hills Have Thighs",
+            "Alabama Jones and the Busty Crusade",
+            "Hypnotika",
+            "Poon Raider: A DP XXX Parody",
+            "The Bewitcher: A DP XXX Parody",
+            "Batman XXX: A Porn Parody",
+            "The Big Lebowski: A XXX Parody",
+            "Barbarella XXX: An Axel Braun Parody",
+            "This Ain't Avatar XXX",
+            "Sex Wars: A Star Wars Parody",
+            "Blair Witch Project: A Hardcore Parody",
+            "Digital Playground: Superhero Parody",
+            "Wicked: Horror Parody",
+            "Brazzers: Franchise Parody",
+        )
+
+        assertTrue(requestedTitles.all(CatalogVisibility::isSearchOnlyTitle))
+    }
+
+    @Test
     fun screenshotTitlesStayOutOfBrowseUntilCloseSearch() {
         val hypnotika = result("Hypnotika")
         val cinderella = result("Cinderella's Hot Night")

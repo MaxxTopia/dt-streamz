@@ -157,7 +157,7 @@ fun SettingsScreen(remoteConfig: ScraperConfig = ScraperConfig()) {
             SettingItem(
                 title = "Pause For You learning",
                 subtitle = if (learningPaused)
-                    "ON · new searches and watches will not change For You or YouTube recommendations. Your existing profile stays intact."
+                    "ON · new searches and watches will not change recommendations. Movies/TV search also shows private-session matches normally kept out of browse."
                 else
                     "OFF · eligible searches and watches can improve For You on this device. Turn ON for a private one-off session.",
                 action = {

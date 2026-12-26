@@ -35,6 +35,9 @@ class SearchViewModel(
     // The global catalog must not even query YouTube. YouTube has its own tab
     // and its video-shaped Movie results are not catalog titles.
     private val providerFilter: (Provider) -> Boolean = { true },
+    // Private sessions may deliberately reveal search-only catalog records in
+    // explicit results. Browse and recommendation callers never use this flag.
+    private val allowSearchOnly: Boolean = false,
 ) : ViewModel() {
 
     private val _query = MutableStateFlow("")
@@ -87,6 +90,7 @@ class SearchViewModel(
                 CatalogVisibility.filterExplicitSearch(
                     q,
                     outcomes.mapNotNull { it.getOrNull() }.flatten().filter(resultFilter),
+                    allowSearchOnly = allowSearchOnly,
                 ),
             )
             // Distinguish "nobody had a match" (Loaded, empty -> "No results")
@@ -105,9 +109,10 @@ class SearchViewModel(
         private val registry: ProviderRegistry,
         private val resultFilter: (SearchResult) -> Boolean = { true },
         private val providerFilter: (Provider) -> Boolean = { true },
+        private val allowSearchOnly: Boolean = false,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            SearchViewModel(registry, resultFilter, providerFilter) as T
+            SearchViewModel(registry, resultFilter, providerFilter, allowSearchOnly) as T
     }
 }

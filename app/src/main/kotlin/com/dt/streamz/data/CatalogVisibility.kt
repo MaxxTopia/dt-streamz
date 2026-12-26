@@ -13,6 +13,9 @@ import java.util.Locale
  */
 object CatalogVisibility {
 
+    private val separators = Regex("[^\\p{L}\\p{Nd}]+")
+    private val stopWords = setOf("a", "an", "and", "for", "in", "of", "the", "to")
+
     private val sensitivePhrases = listOf(
         listOf("girls", "gone", "wild"),
         listOf("bikini", "time", "machine"),
@@ -33,9 +36,50 @@ object CatalogVisibility {
         listOf("dirty", "blondes", "beyond"),
         listOf("bikini", "royale"),
         listOf("bikini", "jones", "temple", "eros"),
+        listOf("tarzeena"),
         listOf("lolita", "interstellar", "space"),
         listOf("bikini", "bowl", "rama"),
+        // Deliberate-search-only titles requested for private sessions. These
+        // stay out of browse/For You even when a provider returns them.
+        listOf("sexy", "wives", "sindrome"),
+        listOf("sexy", "wives", "sinsations"),
+        listOf("housewives", "another", "world"),
+        listOf("sex", "spa"),
+        listOf("sex", "substitute"),
+        listOf("client", "list"),
+        listOf("rub", "tug"),
+        listOf("full", "body", "massage"),
+        listOf("busty", "cops"),
+        listOf("busty", "cops", "go", "hawaiian"),
+        listOf("busty", "cops", "jewel", "denial"),
+        listOf("bare", "wench", "project"),
+        listOf("scared", "topless"),
+        listOf("nymphs", "mystery", "mountain"),
+        listOf("witches", "breastwick"),
+        listOf("devil", "wears", "nada"),
+        listOf("cleavagefield"),
+        listOf("hills", "have", "thighs"),
+        listOf("alabama", "jones", "busty", "crusade"),
+        listOf("poon", "raider", "dp", "xxx", "parody"),
+        listOf("bewitcher", "dp", "xxx", "parody"),
+        listOf("batman", "xxx", "porn", "parody"),
+        listOf("big", "lebowski", "xxx", "parody"),
+        listOf("barbarella", "xxx", "axel", "braun", "parody"),
+        listOf("this", "ain", "t", "avatar", "xxx"),
+        listOf("sex", "wars"),
+        listOf("star", "wars", "parody"),
+        listOf("star", "wars", "spoof"),
+        listOf("jedi", "parody"),
+        listOf("jedi", "spoof"),
+        listOf("blair", "witch", "project", "hardcore", "parody"),
+        listOf("digital", "playground", "parody"),
+        listOf("wicked", "parody"),
+        listOf("brazzers", "parody"),
     ).map { phrase -> phrase.map(::stemToken) }
+
+    // "Feel" is a legitimate one-word title. Keep the exact title search-only
+    // without hiding every title that merely contains the word "feel".
+    private val sensitiveExactTitles = setOf("feel")
 
     private val sensitiveTokens = setOf(
         "adult",
@@ -56,9 +100,6 @@ object CatalogVisibility {
         "xxx",
     ).map(::stemToken).toSet()
 
-    private val separators = Regex("[^\\p{L}\\p{Nd}]+")
-    private val stopWords = setOf("a", "an", "and", "for", "in", "of", "the", "to")
-
     fun isSearchOnly(result: SearchResult): Boolean = isSearchOnlyTitle(result.title)
 
     /** Filter a browse, home, genre, or recommendation list. */
@@ -69,16 +110,27 @@ object CatalogVisibility {
      * Filter a result set for an explicit search. Ordinary titles pass
      * through; search-only titles require a close, intentional wording match.
      */
-    fun filterExplicitSearch(query: String, results: List<SearchResult>): List<SearchResult> =
+    fun filterExplicitSearch(
+        query: String,
+        results: List<SearchResult>,
+        allowSearchOnly: Boolean = false,
+    ): List<SearchResult> =
         results.filter { result ->
-            !isSearchOnly(result) || isCloseSearch(query, result.title)
+            !isSearchOnly(result) || isCloseSearch(query, result.title) ||
+                (allowSearchOnly && isPrivateSearchMatch(query, result.title))
         }
 
     /** Same gate for provider type-ahead labels, before they become chips. */
-    fun isSuggestionVisible(query: String, label: String): Boolean =
-        !isSearchOnlyTitle(label) || isCloseSearch(query, label)
+    fun isSuggestionVisible(
+        query: String,
+        label: String,
+        allowSearchOnly: Boolean = false,
+    ): Boolean =
+        !isSearchOnlyTitle(label) || isCloseSearch(query, label) ||
+            (allowSearchOnly && isPrivateSearchMatch(query, label))
 
-    internal fun isSearchOnlyTitle(title: String): Boolean {
+    fun isSearchOnlyTitle(title: String): Boolean {
+        if (normalize(title) in sensitiveExactTitles) return true
         val tokens = meaningfulTokens(title)
         if (tokens.isEmpty()) return false
         if (tokens.any { it in sensitiveTokens }) return true
@@ -107,6 +159,22 @@ object CatalogVisibility {
         val queryCoverage = overlap.toDouble() / queryTokens.size
         val titleCoverage = overlap.toDouble() / titleTokens.size
         return overlap >= 2 && queryCoverage >= 0.66 && titleCoverage >= 0.40
+    }
+
+    /**
+     * Private mode makes deliberately hidden titles easier to find, but it
+     * still requires the typed wording to occur in the title. A query such as
+     * "bikini" can find Bikini Royale; an unrelated query cannot unlock it.
+     */
+    private fun isPrivateSearchMatch(query: String, title: String): Boolean {
+        val normalizedQuery = normalize(query)
+        val normalizedTitle = normalize(title)
+        if (normalizedQuery.isBlank() || normalizedTitle.isBlank()) return false
+        val queryTokens = meaningfulTokens(query)
+        val titleTokens = meaningfulTokens(title)
+        if (queryTokens.isEmpty() || titleTokens.isEmpty()) return false
+        if (normalizedQuery.length < 3) return false
+        return normalizedTitle.contains(normalizedQuery) || isCloseSearch(query, title)
     }
 
     private fun normalize(value: String): String =
