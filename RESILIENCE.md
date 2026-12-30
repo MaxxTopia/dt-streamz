@@ -46,12 +46,27 @@ to catch buffering; and confirm no popup or external window appears.
   separately from generic ad gates, including delayed page rendering checks at
   1.2s and 3.5s. A verification failure is reported as a source failure and
   does not mark `youtube.com` permanently dead for the session.
-- Verification before publication: the focused unit tests and Kotlin compile
-  pass after the patch. The final `lintDebug`, debug/release assembly, diff,
-  and release-workflow checks are still required before publishing v0.4.132.
+- Verification: `:app:testDebugUnitTest`, `:app:lintDebug`, the exact
+  `:app:assembleDebug :app:assembleRelease` command, `git diff --check`, APK
+  package/version inspection, release signing verification, and ASCII-safe
+  shipped-script checks passed. GitHub Actions run `52684457765` completed
+  successfully and uploaded the signed release asset.
+- Release state: versionCode 146/versionName 0.4.132 is committed as
+  `ddd8724`, tagged `v0.4.132`, and pushed to `main`. The non-draft,
+  non-prerelease release is live at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.132`. Its
+  hosted `dt-streamz.apk` asset is 13,245,902 bytes with digest
+  `sha256:a86159ec7943e42f37c8ef81aea8596b140b6d4087966dbc0cb58fd0866a94ce`.
+  The updater's `dtman-gif/dt-streamz/releases/latest` endpoint redirects to
+  the same release and returned v0.4.132 with the APK asset.
 - Device boundary: no physical VSeeBox is connected in this session. The box
   still owns the final D-pad, network, decoder, and sustained YouTube playback
   check after installation.
+- Best next move: install v0.4.132 on the physical VSeeBox and test a normal
+  YouTube video through end-to-next playback, the previously failing mirror,
+  the bottom recommendation row with the remote, and the Anime/Movies/TV For
+  You rows. Record whether the box receives a bot wall or a playable source;
+  an upstream challenge can still require a later provider refresh.
 
 ## v0.4.131 YouTube TV layout, autoplay, and recommendation diversity (2026-12-29)
 
