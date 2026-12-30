@@ -74,6 +74,7 @@ import com.dt.streamz.playback.isRejectedPreviewDuration
 import com.dt.streamz.playback.shortPreviewFailureMessage
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -317,6 +318,9 @@ fun WebPlayerScreen(
     // Rich related videos (title + thumbnail) for the in-player "Up next"
     // rail the user opens with D-pad DOWN. YouTube-only; null hides the rail.
     youtubeRelatedResults: (suspend (String) -> List<com.dt.streamz.data.SearchResult>)? = null,
+    // Records a video selected by autoplay or the native Up next rail with its
+    // metadata, so the next recommendation refresh has the actual watch title.
+    onYoutubeAutoplay: (videoId: String, title: String?, poster: String?) -> Unit = { _, _, _ -> },
     // Episodic embed (TV/anime): show the D-pad control bar (press UP) with
     // Prev/Next-episode, and wire best-effort auto-play-next.
     showNextPrev: Boolean = false,
@@ -341,6 +345,7 @@ fun WebPlayerScreen(
     val monitor = app?.networkMonitor
     val serverStats = app?.serverStats
     val onProgressCb by rememberUpdatedState(onProgress)
+    val onYoutubeAutoplayCb by rememberUpdatedState(onYoutubeAutoplay)
     val resumeAtMs = startPositionMs.coerceAtLeast(0L)
 
     // Active mirror walks: 0 = original embedUrl, 1.. = fallbacks[i-1].
@@ -404,6 +409,7 @@ fun WebPlayerScreen(
     val ytScope = rememberCoroutineScope()
     val ytCurrentId = remember { mutableStateOf<String?>(null) }
     val ytSeen = remember { mutableSetOf<String>() }
+    val ytAutoplayInFlight = remember { AtomicBoolean(false) }
     // Tracks what URL/embed we've actually told the WebView to load. We can't
     // rely on `webView.url` for this: a `ytembed://` source is loaded via
     // loadDataWithBaseURL, after which webView.url is the base origin, not the
@@ -846,22 +852,39 @@ fun WebPlayerScreen(
     }
 
     // YouTube autoplay: when a video ends the wrapper pings `ytnext://`; we
-    // resolve a related video we haven't played yet and load it in-place, so
-    // playback cycles forever until the user backs out. No fresh related ->
-    // we simply stop (the end screen stays).
+    // resolve rich related results first, fall back to ID results only when
+    // necessary, and load an unseen candidate in-place. No fresh related ->
+    // we simply stop on the current player instead of returning to tabs.
     fun cycleToNextYouTube() {
-        val resolver = youtubeRelated ?: return
+        if (youtubeRelatedResults == null && youtubeRelated == null) return
         val cur = ytCurrentId.value ?: return
+        if (!ytAutoplayInFlight.compareAndSet(false, true)) return
         ytScope.launch {
-            val related = runCatching { resolver(cur) }.getOrDefault(emptyList())
-            val next = related.firstOrNull { it !in ytSeen }
-            if (next != null) {
-                ytSeen.add(next)
-                ytCurrentId.value = next
-                DebugLog.i(TAG, "yt autoplay $cur -> $next")
-                webViewRef?.evaluateJavascript("ytPlay('$next');", null)
-            } else {
-                DebugLog.i(TAG, "yt autoplay: no fresh related for $cur — stopping")
+            try {
+                val rich = runCatching {
+                    youtubeRelatedResults?.invoke(cur).orEmpty()
+                }.getOrDefault(emptyList())
+                val related = if (rich.isNotEmpty()) {
+                    rich.map { it.id }
+                } else {
+                    runCatching { youtubeRelated?.invoke(cur).orEmpty() }
+                        .getOrDefault(emptyList())
+                }
+                val next = related.firstOrNull { it.isNotBlank() && it !in ytSeen }
+                if (next != null) {
+                    val safeId = next.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+                    if (safeId.isBlank()) return@launch
+                    val metadata = rich.firstOrNull { it.id == next }
+                    ytSeen.add(next)
+                    ytCurrentId.value = next
+                    onYoutubeAutoplayCb(next, metadata?.title, metadata?.poster)
+                    DebugLog.i(TAG, "yt autoplay $cur -> $next")
+                    webViewRef?.evaluateJavascript("ytPlay('$safeId');", null)
+                } else {
+                    DebugLog.i(TAG, "yt autoplay: no fresh related for $cur — staying in player")
+                }
+            } finally {
+                ytAutoplayInFlight.set(false)
             }
         }
     }
@@ -870,10 +893,14 @@ fun WebPlayerScreen(
     // in the same embed (no reload, keeps fullscreen). Closes the rail and
     // hands focus back to the player so OK resumes pausing the new video.
     fun playYouTubeInPlace(id: String) {
+        val safeId = id.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        if (safeId.isBlank()) return
+        val metadata = relatedList.firstOrNull { it.id == id }
         ytSeen.add(id)
         ytCurrentId.value = id
+        onYoutubeAutoplayCb(id, metadata?.title, metadata?.poster)
         DebugLog.i(TAG, "yt rail pick -> $id")
-        webViewRef?.evaluateJavascript("ytPlay('$id');", null)
+        webViewRef?.evaluateJavascript("ytPlay('$safeId');", null)
         railVisible = false
         webViewRef?.requestFocus()
     }

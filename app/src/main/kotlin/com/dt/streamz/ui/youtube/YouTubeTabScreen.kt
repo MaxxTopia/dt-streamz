@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
@@ -453,6 +455,10 @@ private fun ResultsGrid(
         columns = GridCells.Fixed(4),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
+        // Keep the final row above the TV safe area/remote-navigation edge.
+        // Without a bottom inset the grid can scroll to its hard boundary
+        // while the last title/date line is still underneath the edge.
+        contentPadding = PaddingValues(top = 4.dp, bottom = 56.dp),
         modifier = modifier,
     ) {
         items(results, key = { "${it.providerId}:${it.id}" }) { result ->
@@ -482,6 +488,7 @@ private fun VideoCard(
     Column(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
+            .padding(bottom = 4.dp)
             .onFocusChanged { focused = it.isFocused }
             .then(
                 onRequestRemove?.let { remove ->
@@ -578,6 +585,7 @@ private fun VideoCard(
             text = result.title,
             style = MaterialTheme.typography.bodySmall,
             maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             color = if (focused) MaterialTheme.colorScheme.onBackground
             else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
         )
@@ -586,6 +594,7 @@ private fun VideoCard(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
             )
         }
@@ -594,6 +603,7 @@ private fun VideoCard(
                 text = age,
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = if (result.isLive) Color(0xFFFF6B6B)
                 else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.48f),
             )

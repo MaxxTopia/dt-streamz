@@ -30,6 +30,48 @@ The physical VSeeBox smoke test remains user-owned: open a movie, a series
 episode, and an anime episode; confirm controls and duration; wait long enough
 to catch buffering; and confirm no popup or external window appears.
 
+## v0.4.131 YouTube TV layout, autoplay, and recommendation diversity (2026-12-29)
+
+- YouTube TV layout: the recommendation/search grid now has a 56dp bottom
+  content inset plus card breathing room, so the last row can scroll above the
+  TV edge. Titles, uploader names, and published dates use ellipsis instead of
+  drawing under the boundary; the existing four-column D-pad grid remains in
+  place.
+- YouTube autoplay: the hosted IFrame wrapper already requests autoplay. The
+  native end handler now prefers rich related results, avoids duplicate end
+  resolver launches, tries up to six playable candidates in parallel, and
+  replaces the current player in place. If every candidate is unavailable, the
+  player stays visible with a short message instead of returning to the tabs.
+  Autoplay and the in-player Up Next rail now record title/poster metadata for
+  the next recommendation refresh.
+- YouTube recommendation quality: watched titles are a suppression context,
+  not a search seed. A deterministic topic-token guard removes obvious
+  same-story clones (for example, another creator covering the same named
+  case) while explicit searches, generic category seeds, and different topics
+  remain available. A small per-channel cap keeps the grid varied.
+- For You: source wiring was checked for Anime, Movies, and TV. Each tab passes
+  a kind-specific `recommenderFor` loader into the existing vertically
+  scrollable `HomeScreen`; YouTube remains isolated on its own recommendation
+  surface.
+- Doomsday recheck: TMDb still resolves `Avengers: Doomsday` to `1003596`, but
+  the current approved VidNest route returned `provider_rate_limited` (HTTP
+  403) for the first providers and `provider_circuit_open` (HTTP 503) for the
+  rest. No full-length HLS playlist/segment was returned, and no physical box
+  was connected in this session. The existing `SOURCE PENDING`/duration guard
+  stays in place; no unauthorized copy or DRM/provider bypass was added.
+- Local verification before release: `:app:testDebugUnitTest`,
+  `:app:lintDebug`, `:app:assembleDebug`, `:app:assembleRelease`, and
+  `git diff --check` passed. Existing Kotlin/Java deprecation warnings remain.
+- Release state: version bump to 0.4.131 / versionCode 145 is prepared in the
+  isolated release worktree. Physical VSeeBox playback, D-pad scrolling, and
+  long-session autoplay remain Diggy-owned acceptance gates because no box or
+  emulator was connected during this session.
+- Best next move after publish: install v0.4.131 on the physical VSeeBox and
+  verify the bottom YouTube row with the remote, one normal YouTube video
+  ending into the next video, one unavailable related candidate, and the
+  Anime/Movies/TV For You rows. Recheck Doomsday only after the approved route
+  stops reporting rate limiting/circuit-open status.
+
 ## 2026-12-26 Doomsday catalog admission and preview guard (released v0.4.130)
 
 - Scope: keep `Avengers: Doomsday` (2026) searchable without presenting a

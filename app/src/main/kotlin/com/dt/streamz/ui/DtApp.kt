@@ -437,24 +437,57 @@ fun DtApp() {
         }
     }
 
-    // YouTube autoplay-next: when a video ends, play its top related video —
-    // the continuity the embed used to provide, now driven from the native
-    // player. No related / resolve failure -> fall back to the tabs.
+    // YouTube autoplay-next: when a video ends, keep the current player route
+    // and try a small set of rich related candidates in parallel. The old
+    // single-candidate path sent the user back to the tabs whenever the top
+    // related item was unplayable, which felt like autoplay was off.
     fun playYouTubeRelated(videoId: String?) {
-        if (videoId == null) { popToTabs(); return }
+        if (videoId == null) {
+            Toast.makeText(ctx, "No next YouTube video is available", Toast.LENGTH_SHORT).show()
+            return
+        }
         scope.launch {
-            val nextId = runCatching { registry.get("youtube").related(videoId) }
-                .getOrNull()?.firstOrNull()
-            if (nextId == null) { popToTabs(); return@launch }
-            app.youtubeInterests.recordWatch(nextId)
-            com.dt.streamz.scraper.BrowseCache.invalidate("youtube")
+            val provider = registry.get("youtube")
             val ep = com.dt.streamz.data.Episode(id = "watch", number = 1, title = "Watch")
-            val sources = runCatching { registry.get("youtube").streams(nextId, ep) }
+            val rich = runCatching { provider.relatedResults(videoId) }
                 .getOrDefault(emptyList())
+            val ids = (rich.map { it.id } +
+                if (rich.isNotEmpty()) emptyList() else {
+                    runCatching { provider.related(videoId) }.getOrDefault(emptyList())
+                })
+                .filter { it.isNotBlank() && it != videoId }
+                .distinct()
+                .take(6)
+
+            if (ids.isEmpty()) {
+                Toast.makeText(ctx, "No next YouTube video is available", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            val resolved = kotlinx.coroutines.supervisorScope {
+                ids.map { nextId ->
+                    async {
+                        val sources = runCatching { provider.streams(nextId, ep) }
+                            .getOrDefault(emptyList())
+                        nextId to routeForSources("YouTube", sources, "youtube", nextId, "watch")
+                    }
+                }.awaitAll()
+            }
+            val selected = resolved.firstOrNull { it.second != null }
+            if (selected == null) {
+                // Keep the current player visible. A broken recommendation is
+                // not a navigation event and must not eject the user to tabs.
+                Toast.makeText(ctx, "Next video is unavailable; staying in YouTube", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            val nextId = selected.first
+            val metadata = rich.firstOrNull { it.id == nextId }
+            app.youtubeInterests.recordWatch(nextId, metadata?.title, metadata?.poster)
+            com.dt.streamz.scraper.BrowseCache.invalidate("youtube")
             // Swap the finished video for the next in place (BACK still returns
             // to the YouTube tab, not a chain of auto-played videos).
-            val r = routeForSources("YouTube", sources, "youtube", nextId, "watch") ?: run { popToTabs(); return@launch }
-            replaceTop(r)
+            replaceTop(selected.second!!)
         }
     }
 
@@ -1061,6 +1094,10 @@ fun DtApp() {
                         runCatching {
                             registry.all.firstOrNull { it.supportsYouTube }?.relatedResults(videoId)
                         }.getOrNull().orEmpty()
+                    },
+                    onYoutubeAutoplay = { videoId, videoTitle, poster ->
+                        app.youtubeInterests.recordWatch(videoId, videoTitle, poster)
+                        com.dt.streamz.scraper.BrowseCache.invalidate("youtube")
                     },
                     // Episodic embed (TV/anime, not movies/YouTube) gets the
                     // Netflix-style D-pad control bar (press UP) + best-effort

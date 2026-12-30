@@ -65,7 +65,10 @@ class YouTubeProvider(
     // related-video shelf for a watched ID.
     private val recentSearchTerms: suspend () -> List<String> = { emptyList() },
     // Titles are persisted alongside watched IDs so a cold process can still
-    // search the user's actual viewing context when the related shelf is thin.
+    // identify and suppress exact-topic duplicates when the related shelf
+    // is thin. They are deliberately NOT searched as a recommendation seed:
+    // doing that turns one watched story into a shelf full of that same
+    // story from different creators.
     private val recentWatchTitles: suspend () -> List<String> = { emptyList() },
     // Max video height the native extractor will pick, read live from the
     // user's quality preference. Defaults to 1080 so the provider still works
@@ -118,9 +121,9 @@ class YouTubeProvider(
         }.awaitAll()
         // Tier 2: explicit searches from the YouTube tab. This keeps the feed
         // useful even when a watched video's related shelf is empty or blocked.
-        val interestTier = (watchedTitleTerms + searchTerms)
-            .distinctBy { it.lowercase() }
-            .take(6)
+        // Watched titles are intentionally absent; they are a diversity guard,
+        // not a query, so the shelf moves on to other things the user may like.
+        val interestTier = searchTerms
             .map { term ->
             async(Dispatchers.IO) { runCatching { innertube.search(term) }.getOrNull()?.videos.orEmpty() }
             }.awaitAll()
@@ -132,10 +135,15 @@ class YouTubeProvider(
         val out = mutableListOf<SearchResult>()
         val seen = mutableSetOf<String>()
         val watched = watchIds.toSet()
+        val channelCounts = mutableMapOf<String, Int>()
         // Round-robin within a tier (so the grid is varied, not 24 results from
         // one seed) and drain higher tiers first. Drops your already-watched
-        // videos, live, and non-English. Returns once we've filled the grid.
-        fun drain(tier: List<List<YtVideo>>): Boolean {
+        // videos, live, non-English, and exact-topic clones of recent watches.
+        // Returns once we've filled the grid.
+        fun drain(
+            tier: List<List<YtVideo>>,
+            suppressWatchedTopics: Boolean = watchedTitleTerms.isNotEmpty(),
+        ): Boolean {
             val maxLen = tier.maxOfOrNull { it.size } ?: 0
             for (i in 0 until maxLen) {
                 for (videos in tier) {
@@ -143,7 +151,17 @@ class YouTubeProvider(
                     if (v.isLive || isLiveTitle(v.title) || v.videoId in watched ||
                         !isRecommendationCandidate(v.title)
                     ) continue
-                    if (seen.add(v.videoId)) out.add(v.toSearchResult())
+                    if (suppressWatchedTopics &&
+                        YouTubeRecommendationDiversity.sameTopic(v.title, watchedTitleTerms)
+                    ) continue
+                    val channel = v.uploader?.trim()?.lowercase().orEmpty()
+                    if (channel.isNotBlank() && (channelCounts[channel] ?: 0) >= 2) continue
+                    if (seen.add(v.videoId)) {
+                        out.add(v.toSearchResult())
+                        if (channel.isNotBlank()) {
+                            channelCounts[channel] = (channelCounts[channel] ?: 0) + 1
+                        }
+                    }
                     if (out.size >= 24) return true
                 }
             }
@@ -159,6 +177,10 @@ class YouTubeProvider(
         piped.orEmpty()
             .filterNot { it.isLive || isLiveTitle(it.title) }
             .filter { isRecommendationCandidate(it.title) }
+            .filterNot {
+                watchedTitleTerms.isNotEmpty() &&
+                    YouTubeRecommendationDiversity.sameTopic(it.title, watchedTitleTerms)
+            }
             .take(24)
             .map { it.toSearchResult() }
     }
@@ -411,23 +433,38 @@ class YouTubeProvider(
         }
     }
 
+    /** Related video IDs for autoplay, via InnerTube's watch-next column. */
     /**
-     * Related video IDs for autoplay, via InnerTube's watch-next column
-     * (YouTube's own relatedness). Falls back to a broad search seeded on the
-     * video's own id-space only if `next` comes back empty, which is rare.
+     * Keep YouTube's own watch-next ordering, but put obvious different-topic
+     * candidates first. If every candidate is about the same subject we retain
+     * the original list as a last-resort autoplay path rather than dropping the
+     * user out of playback.
      */
-    override suspend fun related(titleId: String): List<String> = withContext(Dispatchers.IO) {
-        val videoId = videoIdOf(titleId)
-        // Autoplay-next must also stay English-only. Derive from the richer
-        // relatedVideos() (which carries titles) so we can drop foreign and
-        // live entries, then map to IDs. We deliberately do NOT fall back to
-        // the bare-id `related()` here: an ID with no title can't be language-
-        // checked, and we'd rather stop autoplay (caller goes to Tabs) than
-        // auto-play a foreign-language video.
-        runCatching { innertube.relatedVideos(videoId) }.getOrNull().orEmpty()
+    private suspend fun relatedVideosFor(videoId: String): List<YtVideo> {
+        val eligible = runCatching { innertube.relatedVideos(videoId) }.getOrNull().orEmpty()
             .filterNot { it.isLive }
-            .filter { isLikelyEnglish(it.title) }
-            .map { it.videoId }
+            .filter { isLikelyEnglish(it.title) && isRecommendationCandidate(it.title) }
+            .distinctBy { it.videoId }
+        val watchedTitles = runCatching { recentWatchTitles() }.getOrNull().orEmpty()
+            .map(String::trim)
+            .filter { it.length >= 3 }
+            .take(3)
+        if (watchedTitles.isEmpty()) return eligible
+
+        val diverse = eligible.filterNot {
+            YouTubeRecommendationDiversity.sameTopic(it.title, watchedTitles)
+        }
+        if (diverse.isEmpty()) return eligible
+        val diverseIds = diverse.mapTo(mutableSetOf()) { it.videoId }
+        return diverse + eligible.filterNot { it.videoId in diverseIds }
+    }
+
+    override suspend fun related(titleId: String): List<String> = withContext(Dispatchers.IO) {
+        // Autoplay-next must stay English-only and should prefer a different
+        // topic when YouTube offers one. We deliberately do not fall back to a
+        // bare ID with no title: an unlabelled result cannot be language- or
+        // topic-checked safely.
+        relatedVideosFor(videoIdOf(titleId)).map { it.videoId }
     }
 
     /**
@@ -436,11 +473,7 @@ class YouTubeProvider(
      * filtered to non-live, English titles (matching the rest of the feed).
      */
     override suspend fun relatedResults(titleId: String): List<SearchResult> = withContext(Dispatchers.IO) {
-        val videoId = videoIdOf(titleId)
-        runCatching { innertube.relatedVideos(videoId) }.getOrNull().orEmpty()
-            .filterNot { it.isLive }
-            .filter { isLikelyEnglish(it.title) }
-            .map { it.toSearchResult() }
+        relatedVideosFor(videoIdOf(titleId)).map { it.toSearchResult() }
     }
 
     /** Confirm a video is broadcasting live right now (drops ended streams). */
