@@ -8,6 +8,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.unit.sp
@@ -1284,7 +1285,17 @@ private fun TabsDestination(
                 }
             }
         }
-        when (selected) {
+        // The tab strip is part of this Column, so the destination must own
+        // only the remaining viewport height. Letting each destination's
+        // fillMaxSize() measure against the full window made a lazy grid
+        // extend behind the bottom edge of the TV, clipping the last card's
+        // title/subtitle/date even though the grid itself had scroll padding.
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            when (selected) {
             Section.Home -> HomeScreen(
                 registry = app.providerRegistry,
                 providerFilter = { true },
@@ -1440,6 +1451,7 @@ private fun TabsDestination(
                 privateSession = privateSession,
             )
             Section.Settings -> SettingsScreen(remoteConfig = scraperConfig)
+            }
         }
     }
 }

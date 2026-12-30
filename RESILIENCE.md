@@ -4,6 +4,38 @@ This is the recovery and release boundary for the Android TV/VSeeBox player.
 The emulator and source build cannot substitute for playback on the physical
 box, its DNS, and its network.
 
+## v0.4.133 TV viewport boundary repair (2026-12-29, release candidate)
+
+- Scope: fix the YouTube recommendation grid's last-row clipping on Android TV
+  without changing recommendation ranking, autoplay, or provider policy.
+- Layout repair: `TabsDestination` now gives the selected tab only the exact
+  remaining height below the tab strip through a weighted viewport container.
+  The YouTube grid keeps 96dp of bottom breathing room so the final focused
+  card can scroll its title, uploader, and published-date metadata completely
+  above the TV edge. The earlier grid-only inset could not compensate for the
+  parent measuring the tab content at full-window height.
+- Provider behavior: Doomsday remains fail-closed as `SOURCE PENDING` because
+  the approved route still has not returned a verified full-length HLS/segment
+  source. No unauthorized copy or provider/DRM bypass was added.
+- Anime Dub behavior: AniList supplies episode identity and the approved
+  VidNest/MegaVid resolver supplies only probed playable sources. The short
+  Binge stream cache expires after five minutes; after expiry or an episode
+  reopen/refresh, a newly healthy upstream English Dub is picked up
+  automatically. A resolver/API route change would still require a new app
+  release. Black Clover episodes 11-13 currently open Sub in this build when
+  the upstream route does not return a verified Dub; this is not a hardcoded
+  omission in the APK.
+- Verification before publication: `:app:testDebugUnitTest`,
+  `:app:compileDebugKotlin`, and `:app:lintDebug` passed. The version bump and
+  exact debug/release assemble, APK metadata/signature, CI, and hosted asset
+  checks remain release gates for this candidate.
+- Device boundary: no Android emulator or physical VSeeBox is connected in
+  this session. The box still owns the final D-pad scroll, bottom-metadata,
+  network, decoder, and sustained playback acceptance.
+- Best next move: complete the release gates, install v0.4.133 on the box,
+  confirm the bottom YouTube row with the remote, then recheck Doomsday and
+  Black Clover after the approved route has a healthy response.
+
 | Risk | Signal | Immediate response | Durable safeguard |
 | --- | --- | --- | --- |
 | EVERYONE: a provider changes, rate-limits, or goes down | The WebView has no player controls, remains on a loader, or cannot obtain a duration | Retry the next ordered mirror; keep the title unavailable rather than opening an arbitrary site | Keep the provider list short, current, and manually reviewed; preserve the learned dead-host registry |

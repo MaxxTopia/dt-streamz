@@ -456,9 +456,10 @@ private fun ResultsGrid(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         // Keep the final row above the TV safe area/remote-navigation edge.
-        // Without a bottom inset the grid can scroll to its hard boundary
-        // while the last title/date line is still underneath the edge.
-        contentPadding = PaddingValues(top = 4.dp, bottom = 56.dp),
+        // The destination is now given the exact remaining viewport by
+        // TabsDestination; this extra breathing room also keeps the focused
+        // card glow and its title/subtitle/date clear at the scroll boundary.
+        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
         modifier = modifier,
     ) {
         items(results, key = { "${it.providerId}:${it.id}" }) { result ->
