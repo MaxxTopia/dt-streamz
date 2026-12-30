@@ -62,11 +62,17 @@ to catch buffering; and confirm no popup or external window appears.
 - Local verification before release: `:app:testDebugUnitTest`,
   `:app:lintDebug`, `:app:assembleDebug`, `:app:assembleRelease`, and
   `git diff --check` passed. Existing Kotlin/Java deprecation warnings remain.
-- Release state: version bump to 0.4.131 / versionCode 145 is prepared in the
-  isolated release worktree. Physical VSeeBox playback, D-pad scrolling, and
-  long-session autoplay remain Diggy-owned acceptance gates because no box or
-  emulator was connected during this session.
-- Best next move after publish: install v0.4.131 on the physical VSeeBox and
+- Release state: versionCode 145/versionName 0.4.131 is committed as
+  `9dbf517`, tagged `v0.4.131`, and pushed to `main`. GitHub Actions run
+  `52653064696` completed successfully, and the public GitHub Release is
+  non-draft/non-prerelease at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.131`. Its hosted
+  `dt-streamz.apk` asset is uploaded with digest
+  `sha256:f0b6ca0401713a03f8f5539b1e06b555b7c34e688baaa3d748551d53f446c7ac`.
+  Physical VSeeBox playback, D-pad scrolling, and long-session autoplay remain
+  Diggy-owned acceptance gates because no box or emulator was connected during
+  this session.
+- Best next move: install v0.4.131 on the physical VSeeBox and
   verify the bottom YouTube row with the remote, one normal YouTube video
   ending into the next video, one unavailable related candidate, and the
   Anime/Movies/TV For You rows. Recheck Doomsday only after the approved route
