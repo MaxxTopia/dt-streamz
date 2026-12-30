@@ -4,7 +4,7 @@ This is the recovery and release boundary for the Android TV/VSeeBox player.
 The emulator and source build cannot substitute for playback on the physical
 box, its DNS, and its network.
 
-## v0.4.133 TV viewport boundary repair (2026-12-29, release candidate)
+## v0.4.133 TV viewport boundary repair (2026-12-29, live)
 
 - Scope: fix the YouTube recommendation grid's last-row clipping on Android TV
   without changing recommendation ranking, autoplay, or provider policy.
@@ -25,16 +25,26 @@ box, its DNS, and its network.
   release. Black Clover episodes 11-13 currently open Sub in this build when
   the upstream route does not return a verified Dub; this is not a hardcoded
   omission in the APK.
-- Verification before publication: `:app:testDebugUnitTest`,
-  `:app:compileDebugKotlin`, and `:app:lintDebug` passed. The version bump and
-  exact debug/release assemble, APK metadata/signature, CI, and hosted asset
-  checks remain release gates for this candidate.
+- Verification: `:app:testDebugUnitTest`, `:app:compileDebugKotlin`,
+  `:app:lintDebug`, exact `:app:assembleDebug :app:assembleRelease`,
+  `git diff --check`, APK package/version inspection, release-signature
+  verification, and ASCII-safe shipped-script checks passed. GitHub Actions
+  run `52757672399` completed successfully and uploaded the signed release
+  asset.
+- Release state: versionCode 147/versionName 0.4.133 is committed as
+  `90b327c`, tagged `v0.4.133`, and pushed to `main`. The non-draft,
+  non-prerelease release is live at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.133`. Its hosted
+  `dt-streamz.apk` asset is 13,245,902 bytes with digest
+  `sha256:e8f7c4d98af13f148978fcaa3fc6c2f4d88f6ed1a082e10a2221fe9691ad43fa`.
+  The exact updater endpoint `dtman-gif/dt-streamz/releases/latest` returned
+  v0.4.133 and the same APK asset. The release page returned HTTP 200.
 - Device boundary: no Android emulator or physical VSeeBox is connected in
   this session. The box still owns the final D-pad scroll, bottom-metadata,
   network, decoder, and sustained playback acceptance.
-- Best next move: complete the release gates, install v0.4.133 on the box,
-  confirm the bottom YouTube row with the remote, then recheck Doomsday and
-  Black Clover after the approved route has a healthy response.
+- Best next move: install v0.4.133 on the box, confirm the bottom YouTube row
+  with the remote, then recheck Doomsday and Black Clover after the approved
+  route has a healthy response.
 
 | Risk | Signal | Immediate response | Durable safeguard |
 | --- | --- | --- | --- |
