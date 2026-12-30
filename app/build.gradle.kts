@@ -16,8 +16,8 @@ android {
         // code path requires API 30+ (no @RequiresApi / SDK_INT branches).
         minSdk = 26
         targetSdk = 35
-        versionCode = 145
-        versionName = "0.4.131"
+        versionCode = 146
+        versionName = "0.4.132"
     }
 
     signingConfigs {

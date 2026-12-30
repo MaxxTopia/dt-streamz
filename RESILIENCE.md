@@ -30,6 +30,29 @@ The physical VSeeBox smoke test remains user-owned: open a movie, a series
 episode, and an anime episode; confirm controls and duration; wait long enough
 to catch buffering; and confirm no popup or external window appears.
 
+## v0.4.132 YouTube mirror verification recovery (2026-12-29, release candidate)
+
+- Scope: recover YouTube playback when a public mirror returns an HTTP-200
+  verification page or an empty Piped envelope instead of media. This is a
+  provider/recovery fix; it does not solve CAPTCHA, collect credentials, or
+  bypass YouTube's anti-bot controls.
+- Piped recovery: `/streams/{id}` responses are now accepted only when they
+  contain a live HLS/DASH manifest, a muxed playable track, or paired video and
+  audio tracks. The session pin is cleared when a pinned host becomes unusable,
+  and the reviewed public pool is limited to the two hosts that returned usable
+  media during the 2026-12-29 probe. Public instances remain volatile and need
+  periodic re-probing rather than being treated as permanent infrastructure.
+- WebView recovery: YouTube and YouTube-nocookie bot-wall language is detected
+  separately from generic ad gates, including delayed page rendering checks at
+  1.2s and 3.5s. A verification failure is reported as a source failure and
+  does not mark `youtube.com` permanently dead for the session.
+- Verification before publication: the focused unit tests and Kotlin compile
+  pass after the patch. The final `lintDebug`, debug/release assembly, diff,
+  and release-workflow checks are still required before publishing v0.4.132.
+- Device boundary: no physical VSeeBox is connected in this session. The box
+  still owns the final D-pad, network, decoder, and sustained YouTube playback
+  check after installation.
+
 ## v0.4.131 YouTube TV layout, autoplay, and recommendation diversity (2026-12-29)
 
 - YouTube TV layout: the recommendation/search grid now has a 56dp bottom

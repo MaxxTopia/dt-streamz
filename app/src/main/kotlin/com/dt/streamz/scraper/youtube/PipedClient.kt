@@ -21,12 +21,10 @@ import java.net.URLEncoder
  * running NewPipeExtractor's bundled-JS interpreter on the box, which
  * tends to break each time YouTube ships a new player JS.
  *
- * Round-robins a fail-fast list of public instances (the ecosystem is
- * thin — most third-party Piped servers come and go on a quarterly
- * basis, so the chain is the resilience). The first instance that
- * returns a non-empty body wins for the call. After a successful call
- * we pin that instance for the rest of the session so we don't repeat
- * the cold probe on every browse / search.
+ * Walks a short, manually reviewed list of public instances. The ecosystem is
+ * volatile, so a body is not enough to declare a stream backend healthy: the
+ * streams endpoint must contain a usable media candidate before the instance
+ * is pinned for the session.
  *
  * Exposes three high-level calls:
  *   - [trending]:  GET /trending?region=US   -> list of videos
@@ -67,7 +65,7 @@ internal class PipedClient {
 
     suspend fun streams(videoId: String): PipedStreams? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
-        val raw = call("/streams/$videoId") ?: return@withContext null
+        val raw = call("/streams/$videoId", PipedStreamEnvelopePolicy::hasUsable) ?: return@withContext null
         val obj = runCatching { Http.json.parseToJsonElement(raw).jsonObject }.getOrNull()
             ?: return@withContext null
         val title = obj["title"]?.jsonPrimitive?.contentOrNull
@@ -91,19 +89,25 @@ internal class PipedClient {
     }
 
     /**
-     * Fail-fast walk through INSTANCES until one returns a 2xx. Pinned
-     * instance (set after the first success of the session) is tried first.
+     * Fail-fast walk through INSTANCES until one returns a usable response.
+     * The pinned instance is tried first, but an empty or invalid response
+     * immediately clears the pin so the next request starts healthy.
      */
-    private suspend fun call(path: String): String? {
+    private suspend fun call(path: String, responseIsUsable: (String) -> Boolean = { true }): String? {
         val ordered = buildList {
             pinned?.let { add(it) }
             INSTANCES.forEach { if (it != pinned) add(it) }
         }
         for (base in ordered) {
             val body = withTimeoutOrNull(PER_INSTANCE_TIMEOUT_MS) { fetch("$base$path") }
-            if (!body.isNullOrBlank()) {
+            val usable = !body.isNullOrBlank() && runCatching { responseIsUsable(body) }.getOrDefault(false)
+            if (usable) {
                 pinned = base
                 return body
+            }
+            if (base == pinned) pinned = null
+            if (!body.isNullOrBlank()) {
+                DebugLog.d(TAG, "Piped response rejected for $path on ${base.substringAfter("//")}")
             }
         }
         DebugLog.w(TAG, "all ${ordered.size} instances failed for $path")
@@ -191,30 +195,21 @@ internal class PipedClient {
     companion object {
         private const val TAG = "PipedClient"
 
-        /** Per-instance timeout; chain length × this caps total wait. */
+        /** Per-instance timeout; the reviewed two-host chain caps total wait. */
         private const val PER_INSTANCE_TIMEOUT_MS = 4_500L
 
         /**
          * Public Piped API instances. Order matters — frontmost is tried
-         * first on cold start. private.coffee is currently the only one
-         * tracked by piped-instances.kavin.rocks but we keep historical
-         * names in the list because they tend to come back, and the
-         * cost of trying a dead one is bounded by [PER_INSTANCE_TIMEOUT_MS].
+         * first on cold start. Keep this list short: stale public endpoints
+         * turn a provider outage into a long TV loading sequence.
          */
-        // Probed 2026-06-13: api.piped.private.coffee was the only instance
-        // returning a usable 200 — the rest 5xx/timeout (the Piped ecosystem
-        // has thinned badly). Keep the dead ones as longer-shot fallbacks
-        // since they rotate back occasionally; cost of a dead try is capped
-        // by PER_INSTANCE_TIMEOUT_MS.
+        // Probed 2026-12-29 from the release workstation: these two returned
+        // usable /streams responses; the historical entries returned 410/5xx,
+        // DNS failures, or timed out. The response validator above still
+        // prevents a nominal 200 from pinning a broken instance.
         private val INSTANCES = listOf(
             "https://api.piped.private.coffee",
-            "https://pipedapi.adminforge.de",
-            "https://pipedapi.kavin.rocks",
-            "https://pipedapi.reallyaweso.me",
             "https://pipedapi.ducks.party",
-            "https://pipedapi.leptons.xyz",
-            "https://piped-api.privacy.com.de",
-            "https://pipedapi.r4fo.com",
         )
     }
 }

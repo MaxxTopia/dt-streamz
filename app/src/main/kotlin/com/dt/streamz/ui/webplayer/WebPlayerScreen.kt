@@ -1072,13 +1072,23 @@ fun WebPlayerScreen(
                             DebugLog.w(TAG, "mirror returned an ad/verification page mirror=$mirrorIndex")
                             view.stopLoading()
                             val failedUrl = view.url ?: activeUrl
-                            DeadHostRegistry.markIfHost(failedUrl)
+                            val youtubeVerification = VerificationGatePolicy.isYouTubeHost(hostOf(failedUrl).orEmpty())
+                            // A YouTube verification wall is usually an
+                            // account/IP challenge, not proof that youtube.com
+                            // is permanently dead. Do not poison the session's
+                            // host registry; report it as a clean source
+                            // failure and show a useful recovery message.
+                            if (!youtubeVerification) DeadHostRegistry.markIfHost(failedUrl)
                             reportMirror(failedUrl, success = false)
                             if (mirrorIndex + 1 < totalMirrors) {
                                 mirrorIndex += 1
                             } else {
                                 loadState = LoadState.Failed(
-                                    "This mirror returned an ad or verification page instead of video.",
+                                    if (youtubeVerification) {
+                                        "YouTube asked for verification instead of video. Try again later or use another source."
+                                    } else {
+                                        "This mirror returned an ad or verification page instead of video."
+                                    },
                                 )
                             }
                         },
@@ -2057,9 +2067,11 @@ private class EmbedWebViewClient(
 ) : WebViewClient() {
 
     private val blockedHostsLogged = ConcurrentHashMap.newKeySet<String>()
+    private val gateUrlsHandled = ConcurrentHashMap.newKeySet<String>()
 
     override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        url?.let(gateUrlsHandled::remove)
         view.evaluateJavascript(ANTI_REDIRECT_JS, null)
         view.evaluateJavascript(PREPARE_VIDFAST_PLAYBACK_JS, null)
         view.evaluateJavascript(AUTO_SKIP_INTRO_OUTRO_JS, null)
@@ -2091,15 +2103,14 @@ private class EmbedWebViewClient(
                     DebugLog.w(TAG, "unsafe content metadata detected ${truncUrl(url)}")
                     onUnsafeContentDetected(view)
                 } else {
-                    view.evaluateJavascript(AD_GATE_DETECT_JS) { gateResult ->
-                        if (view.url != url) return@evaluateJavascript
-                        if (gateResult?.trim() == "true") {
-                            DebugLog.w(TAG, "ad/verification gate detected ${truncUrl(url)}")
-                            onAdGateDetected(view)
-                        } else {
-                            onMainFrameFinished()
-                        }
-                    }
+                    scanForGate(view, url, markLoaded = true)
+                    // YouTube can render its verification wall after the
+                    // initial page-finished callback. Recheck twice while the
+                    // same top-level page is still active; this remains
+                    // bounded and avoids leaving a delayed HTTP-200 wall on
+                    // screen.
+                    view.postDelayed({ scanForGate(view, url, markLoaded = false) }, 1_200L)
+                    view.postDelayed({ scanForGate(view, url, markLoaded = false) }, 3_500L)
                 }
             }
         }
@@ -2118,6 +2129,21 @@ private class EmbedWebViewClient(
             })();
         """.trimIndent()
         view.evaluateJavascript(script, null)
+    }
+
+    private fun scanForGate(view: WebView, expectedUrl: String, markLoaded: Boolean) {
+        if (view.url != expectedUrl) return
+        view.evaluateJavascript(AD_GATE_DETECT_JS) { gateResult ->
+            if (view.url != expectedUrl) return@evaluateJavascript
+            if (gateResult?.trim() == "true") {
+                if (gateUrlsHandled.add(expectedUrl)) {
+                    DebugLog.w(TAG, "ad/verification gate detected ${truncUrl(expectedUrl)}")
+                    onAdGateDetected(view)
+                }
+            } else if (markLoaded) {
+                onMainFrameFinished()
+            }
+        }
     }
 
     override fun onReceivedError(
@@ -2716,19 +2742,19 @@ private val DISABLE_CAPTIONS_JS = """
  */
 private val AD_GATE_DETECT_JS = """
     (function(){
+      var host = (window.location.hostname || '').toLowerCase();
       var text = ((document.title || '') + ' ' + ((document.body && document.body.innerText) || '')).toLowerCase();
-      var markers = [
-        'enjoy ad-free access',
-        'generate your unlock code',
-        'unlockr',
-        'free 2-day trial',
-        'i want to continue with ads',
-        'continue with google',
-        'disable your ad blocker',
-        'adblock detected'
-      ];
-      for (var i = 0; i < markers.length; i++) {
-        if (text.indexOf(markers[i]) !== -1) return true;
+      var genericMarkers = [${VerificationGatePolicy.genericMarkersJavaScript()}];
+      for (var i = 0; i < genericMarkers.length; i++) {
+        if (text.indexOf(genericMarkers[i]) !== -1) return true;
+      }
+      var youtubeHost = host === 'youtube.com' || host.endsWith('.youtube.com') ||
+        host === 'youtube-nocookie.com' || host.endsWith('.youtube-nocookie.com');
+      if (youtubeHost) {
+        var youtubeMarkers = [${VerificationGatePolicy.youtubeMarkersJavaScript()}];
+        for (var j = 0; j < youtubeMarkers.length; j++) {
+          if (text.indexOf(youtubeMarkers[j]) !== -1) return true;
+        }
       }
       return false;
     })();
