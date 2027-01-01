@@ -1,6 +1,7 @@
 package com.dt.streamz.ui.twitch
 
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -50,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun TwitchScreen(
     onOpenChannel: (channel: String) -> Unit = {},
     onOpenBroadcast: (channel: String, broadcast: TwitchVod) -> Unit = { _, _ -> },
@@ -218,7 +222,7 @@ fun TwitchScreen(
         Text(
             text = when {
                 channels.isEmpty() -> "No pinned channels — add one with the + card, or search Twitch."
-                else -> "Live channels first · refreshes every minute · press MENU to remove. Search any channel for its archive."
+                else -> "Live channels first · refreshes every minute · press MENU to remove. Search a login for its archive."
             },
             style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
             color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
@@ -263,7 +267,7 @@ fun TwitchScreen(
                 )
             } else if (!searchLoading && found != null && found.isEmpty()) {
                 Text(
-                    text = "No channels found. Try a login or part of a display name.",
+                    text = "No channels found. Try the exact Twitch login (for example, twitch.tv/name).",
                     style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
                     color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
                 )
@@ -472,6 +476,7 @@ private fun TwitchErrorRow(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun ChannelCard(
     channel: String,
     enabled: Boolean,
@@ -481,13 +486,21 @@ private fun ChannelCard(
     onRequestRemove: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val bringIntoViewScope = rememberCoroutineScope()
     val mt = androidx.tv.material3.MaterialTheme
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier
             .width(196.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) {
+                    bringIntoViewScope.launch { bringIntoViewRequester.bringIntoView() }
+                }
+            }
             .onMenuKeyUp(focused, onRequestRemove)
             .pointerClickable { if (enabled) onClick() },
         colors = ClickableSurfaceDefaults.colors(
@@ -526,14 +539,23 @@ private fun ChannelCard(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun AddChannelCard(onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val bringIntoViewScope = rememberCoroutineScope()
     val mt = androidx.tv.material3.MaterialTheme
     Surface(
         onClick = onClick,
         modifier = Modifier
             .width(140.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) {
+                    bringIntoViewScope.launch { bringIntoViewRequester.bringIntoView() }
+                }
+            }
             .pointerClickable(onClick),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = mt.colorScheme.surface.copy(alpha = 0.5f),
@@ -561,19 +583,28 @@ private fun AddChannelCard(onClick: () -> Unit) {
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun ChannelSearchCard(
     channel: TwitchChannel,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val bringIntoViewScope = rememberCoroutineScope()
     val mt = androidx.tv.material3.MaterialTheme
     Surface(
         onClick = onClick,
         modifier = Modifier
             .width(220.dp)
             .height(88.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) {
+                    bringIntoViewScope.launch { bringIntoViewRequester.bringIntoView() }
+                }
+            }
             .pointerClickable(onClick),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = mt.colorScheme.surface,
@@ -615,19 +646,28 @@ private fun ChannelSearchCard(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun BroadcastCard(
     broadcast: TwitchVod,
     resumeMs: Long = 0L,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val bringIntoViewScope = rememberCoroutineScope()
     val mt = androidx.tv.material3.MaterialTheme
     Surface(
         onClick = onClick,
         modifier = Modifier
             .width(250.dp)
             .height(188.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) {
+                    bringIntoViewScope.launch { bringIntoViewRequester.bringIntoView() }
+                }
+            }
             .pointerClickable(onClick),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = mt.colorScheme.surface,
@@ -690,6 +730,7 @@ private fun formatVodPosition(positionMs: Long): String {
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun RefreshButton(
     label: String,
     enabled: Boolean,
@@ -697,12 +738,20 @@ private fun RefreshButton(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val bringIntoViewScope = rememberCoroutineScope()
     val mt = androidx.tv.material3.MaterialTheme
     Surface(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
-            .onFocusChanged { focused = it.isFocused }
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) {
+                    bringIntoViewScope.launch { bringIntoViewRequester.bringIntoView() }
+                }
+            }
             .pointerClickable { if (enabled) onClick() },
         colors = ClickableSurfaceDefaults.colors(
             containerColor = mt.colorScheme.surface,

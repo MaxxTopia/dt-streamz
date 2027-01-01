@@ -16,7 +16,77 @@ object CatalogVisibility {
     private val separators = Regex("[^\\p{L}\\p{Nd}]+")
     private val stopWords = setOf("a", "an", "and", "for", "in", "of", "the", "to")
 
-    private val sensitivePhrases = listOf(
+    /**
+     * Explicit parody titles are indexed only for the deliberate private
+     * session unlock. They are never injected into browse or recommendation
+     * shelves. SearchViewModel uses these as real provider queries, rather
+     * than fabricating catalog records, so every returned item still has to
+     * pass the provider's normal identity and playback admission checks.
+     */
+    /*
+        "Poon Raider: A DP XXX Parody",
+        "The Bewitcher: A DP XXX Parody",
+        "Batman XXX: A Porn Parody",
+        "The Dark Knight XXX: A Porn Parody",
+        "The Big Lebowski: A XXX Parody",
+        "Barbarella XXX: An Axel Braun Parody",
+        "Peter Pan XXX: An Axel Braun Parody",
+        "Wonder Woman XXX: An Axel Braun Parody",
+        "Black Widow XXX: An Axel Braun Parody",
+        "Captain Marvel XXX: An Axel Braun Parody",
+        "Deadpool XXX: An Axel Braun Parody",
+        "Suicide Squad XXX: An Axel Braun Parody",
+        "Batman V. Superman XXX: An Axel Braun Parody",
+        "Superman XXX: An Axel Braun Parody",
+        "Supergirl XXX: An Axel Braun Parody",
+        "Star Wars XXX: A Porn Parody",
+        "Star Wars Underworld: A XXX Parody",
+        "Star Wars: The Force Awakens, A XXX Parody",
+        "This Ain't Avatar XXX",
+        "This Ain't Avatar 2 XXX: Escape from Pandwhora",
+        "Spider-Man XXX: A Porn Parody",
+        "SpideyPool XXX: An Axel Braun Parody",
+        "Tomb Raider XXX: An Exquisite Films Parody",
+        "Xena XXX: An Exquisite Films Parody",
+        "The Sex Files: A Dark XXX Parody",
+        "The Sex Files 2: A Dark XXX Parody",
+        "Simpsons: The XXX Parody",
+        "Big Bang Theory: A XXX Parody",
+        "Beverly Hillbillies: A XXX Parody",
+        "Breaking Bad XXX: A Sweet Mess Films Parody",
+        "True Detective: A XXX Parody",
+        "Queen of Thrones: A Brazzers XXX Parody",
+        "Ghostbusters: XXX Parody",
+        "Kill Bill: A XXX Parody",
+        "Hand Solo: A DP XXX Parody",
+        "Meet the Fuckers: A DP XXX Parody",
+        "The Gang Makes a Porno: A DP XXX Parody",
+        "Blair Witch Project: A Hardcore Parody",
+        "Digital Playground: Superhero Parody",
+        "Wicked: Horror Parody",
+        "This Ain't American Horror Story XXX",
+        "This Ain't Game of Thrones XXX",
+        "Game of Thrones XXX: A Porn Parody",
+        "The Hobbit XXX: An Adult Parody",
+        "Doctor Whore: A Porn Parody",
+        "Beauty and the Beast XXX",
+        "Cinderella XXX: An Axel Braun Parody",
+        "Sleeping Beauty XXX: An Axel Braun Parody",
+        "Snow White XXX: An Axel Braun Parody",
+        "The Avengers XXX: A Porn Parody",
+        "Iron Man XXX: An Axel Braun Parody",
+        "Thor XXX: An Axel Braun Parody",
+        "The Incredible Hulk XXX: An Axel Braun Parody",
+    */
+
+    // A title is added to this index only after its current provider route
+    // passes a real playback probe. The previous candidate set had no such
+    // route, so keeping the unlock empty avoids dead explicit cards.
+    private val privateAdultTitleQueries = emptyList<String>()
+
+    private const val PRIVATE_ADULT_UNLOCK_QUERY = "xxx"
+
+    private val sensitivePhrases = (listOf(
         listOf("girls", "gone", "wild"),
         listOf("bikini", "time", "machine"),
         listOf("bikini", "warriors"),
@@ -75,7 +145,16 @@ object CatalogVisibility {
         listOf("digital", "playground", "parody"),
         listOf("wicked", "parody"),
         listOf("brazzers", "parody"),
-    ).map { phrase -> phrase.map(::stemToken) }
+        // Additional adult-themed movies and shows requested for deliberate
+        // private-session searches. These remain hidden from browse, For You,
+        // and every unsolicited recommendation surface.
+        listOf("emmanuelle"),
+        listOf("red", "shoe", "diaries"),
+        listOf("girlfriend", "experience"),
+        listOf("secret", "diary", "call", "girl"),
+        listOf("nymphomaniac"),
+        listOf("shortbus"),
+    ) + privateAdultTitleQueries.map(::meaningfulTokens)).map { phrase -> phrase.map(::stemToken) }
 
     // "Feel" is a legitimate one-word title. Keep the exact title search-only
     // without hiding every title that merely contains the word "feel".
@@ -116,8 +195,13 @@ object CatalogVisibility {
         allowSearchOnly: Boolean = false,
     ): List<SearchResult> =
         results.filter { result ->
-            !isSearchOnly(result) || isCloseSearch(query, result.title) ||
-                (allowSearchOnly && isPrivateSearchMatch(query, result.title))
+            !isSearchOnly(result) ||
+                (allowSearchOnly &&
+                    if (isPrivateAdultUnlockQuery(query)) {
+                        isPrivateAdultCatalogTitle(result.title)
+                    } else {
+                        isPrivateSearchMatch(query, result.title)
+                    })
         }
 
     /** Same gate for provider type-ahead labels, before they become chips. */
@@ -126,8 +210,37 @@ object CatalogVisibility {
         label: String,
         allowSearchOnly: Boolean = false,
     ): Boolean =
-        !isSearchOnlyTitle(label) || isCloseSearch(query, label) ||
-            (allowSearchOnly && isPrivateSearchMatch(query, label))
+        !isSearchOnlyTitle(label) ||
+            (allowSearchOnly &&
+                if (isPrivateAdultUnlockQuery(query)) {
+                    isPrivateAdultCatalogTitle(label)
+                } else {
+                    isPrivateSearchMatch(query, label)
+                })
+
+    /** True only for the exact private-session unlock phrase. */
+    fun isPrivateAdultUnlockQuery(query: String): Boolean =
+        normalize(query) == PRIVATE_ADULT_UNLOCK_QUERY
+
+    /**
+     * Real title queries to fan out when the private `xxx` search is used.
+     * The list is intentionally empty for normal search and for every other
+     * private-session query so the index cannot leak into ordinary search.
+     */
+    fun privateAdultSearchQueries(query: String, allowSearchOnly: Boolean): List<String> =
+        if (allowSearchOnly && isPrivateAdultUnlockQuery(query)) {
+            privateAdultTitleQueries
+        } else {
+            emptyList()
+        }
+
+    /** Labels for the private search editor's type-ahead row. */
+    fun privateAdultSearchLabels(query: String, allowSearchOnly: Boolean): List<String> =
+        privateAdultSearchQueries(query, allowSearchOnly)
+
+    /** True only for an explicit title admitted by the current playback probe. */
+    fun isPrivateAdultCatalogTitle(title: String): Boolean =
+        privateAdultTitleQueries.any { normalize(it) == normalize(title) }
 
     fun isSearchOnlyTitle(title: String): Boolean {
         if (normalize(title) in sensitiveExactTitles) return true

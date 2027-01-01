@@ -150,13 +150,19 @@ class TwitchStreamResolver(
                 put("platform", JsonPrimitive("web"))
             },
         )) {
-            is TwitchResult.Failure -> response
+            is TwitchResult.Failure -> directChannelFallback(clean, limit, response)
             is TwitchResult.Success -> {
                 val items = response.value["data"]?.jsonObject
                     ?.get("searchFor")?.jsonObject
                     ?.get("channels")?.jsonObject
                     ?.get("items") as? JsonArray
-                    ?: return@withContext unexpectedResponse("channel search")
+                if (items == null) {
+                    return@withContext directChannelFallback(
+                        clean,
+                        limit,
+                        unexpectedResponse("channel search"),
+                    )
+                }
                 TwitchResult.Success(
                     items.mapNotNull { element ->
                         val user = element as? JsonObject ?: return@mapNotNull null
@@ -168,6 +174,61 @@ class TwitchStreamResolver(
                         )
                     }.distinctBy { it.login.lowercase() }.take(limit.coerceIn(1, 25)),
                 )
+            }
+        }
+    }
+
+    private fun directChannelFallback(
+        query: String,
+        limit: Int,
+        original: TwitchResult.Failure,
+    ): TwitchResult<List<TwitchChannel>> {
+        // Twitch's public searchFor field can reject a native client with an
+        // integrity challenge even while the ordinary user and videos fields
+        // remain available. An exact channel login or URL still resolves
+        // directly, without pretending a failed directory search was empty.
+        return when (val direct = lookupChannelByLogin(query)) {
+            is TwitchResult.Success -> direct.value?.let {
+                TwitchResult.Success(listOf(it).take(limit.coerceIn(1, 25)))
+            } ?: if (original.reason.contains("integrity", ignoreCase = true)) {
+                TwitchResult.Failure(
+                    "Twitch directory search is temporarily unavailable. Enter the exact channel login (for example, twitch.tv/name).",
+                    retryable = true,
+                )
+            } else {
+                original
+            }
+            is TwitchResult.Failure -> original
+        }
+    }
+
+    private fun lookupChannelByLogin(query: String): TwitchResult<TwitchChannel?> {
+        val login = query.trim().lowercase()
+            .substringAfterLast("twitch.tv/")
+            .trim('/', ' ')
+        if (login.isBlank() || !login.matches(Regex("[a-z0-9_]{3,25}"))) {
+            return TwitchResult.Success(null)
+        }
+        return when (val response = postGraphQl(
+            query = CHANNEL_BY_LOGIN_QUERY,
+            variables = buildJsonObject { put("login", JsonPrimitive(login)) },
+        )) {
+            is TwitchResult.Failure -> response
+            is TwitchResult.Success -> {
+                val user = response.value["data"]?.jsonObject?.get("user")
+                if (user == null || user is JsonNull) {
+                    TwitchResult.Success(null)
+                } else {
+                    val userObject = user as? JsonObject
+                        ?: return TwitchResult.Success(null)
+                    TwitchResult.Success(
+                        TwitchChannel(
+                            login = userObject.string("login") ?: login,
+                            displayName = userObject.string("displayName") ?: login,
+                            profileImageUrl = userObject.string("profileImageURL"),
+                        ),
+                    )
+                }
             }
         }
     }
@@ -219,6 +280,12 @@ class TwitchStreamResolver(
                     )
                 val edges = videos["edges"] as? JsonArray
                     ?: return@withContext unexpectedResponse("the @$login archive")
+                // The public Twitch schema currently returns empty pageInfo
+                // cursors for this field, but each edge still carries a usable
+                // cursor. Fall back to the last edge so the TV can genuinely
+                // page through older broadcasts instead of showing a dead-end
+                // "more pages" response.
+                val edgeCursor = (edges.lastOrNull() as? JsonObject)?.string("cursor")
                 val vods = edges.mapNotNull { element ->
                     val node = (element as? JsonObject)?.get("node") as? JsonObject
                         ?: return@mapNotNull null
@@ -240,7 +307,7 @@ class TwitchStreamResolver(
                 TwitchResult.Success(
                     TwitchVodPage(
                         vods = vods,
-                        endCursor = pageInfo?.string("endCursor"),
+                        endCursor = pageInfo?.string("endCursor") ?: edgeCursor,
                         hasNextPage = pageInfo?.get("hasNextPage")?.jsonPrimitive?.contentOrNull == "true",
                     ),
                 )
@@ -416,10 +483,13 @@ class TwitchStreamResolver(
             "query SearchChannels(\$userQuery: String!, \$platform: String!) { " +
                 "searchFor(userQuery: \$userQuery, platform: \$platform) { " +
                 "channels { items { id login displayName profileImageURL(width: 300) } } } }"
+        private const val CHANNEL_BY_LOGIN_QUERY =
+            "query ChannelByLogin(\$login: String!) { " +
+                "user(login: \$login) { login displayName profileImageURL(width: 300) } }"
         private const val PAST_BROADCASTS_QUERY =
             "query PastBroadcasts(\$login: String!, \$first: Int!, \$after: Cursor) { " +
                 "user(login: \$login) { videos(first: \$first, after: \$after, sort: TIME) { " +
                 "pageInfo { hasNextPage endCursor } " +
-                "edges { node { id title createdAt lengthSeconds thumbnailURLs } } } } }"
+                "edges { cursor node { id title createdAt lengthSeconds thumbnailURLs } } } } }"
     }
 }

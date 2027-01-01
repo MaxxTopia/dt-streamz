@@ -80,11 +80,21 @@ class SearchViewModel(
         _state.value = SearchState.Loading
         activeJob = viewModelScope.launch {
             val providers: List<Provider> = registry.all.filter(providerFilter)
-            // Query every provider in parallel — serial was N round-trips of
-            // latency stacked end to end. A provider that throws contributes
-            // nothing rather than failing the whole search.
-            val outcomes = providers
-                .map { p -> async { runCatching { p.search(q) } } }
+            // The private `xxx` unlock is a real provider fan-out: the
+            // provider's bare xxx query is often too broad or returns no
+            // canonical rows, so also ask it for each curated title. These
+            // are still ordinary provider searches — no synthetic playback
+            // records or hard-coded stream URLs are introduced.
+            val queries = (listOf(q) + CatalogVisibility.privateAdultSearchQueries(q, allowSearchOnly))
+                .distinctBy { it.lowercase() }
+            val requests = providers.flatMap { provider ->
+                queries.map { query -> provider to query }
+            }
+            // Query every provider/title pair in parallel — serial was N
+            // round-trips stacked end to end. A provider that throws
+            // contributes nothing rather than failing the whole search.
+            val outcomes = requests
+                .map { (provider, query) -> async { runCatching { provider.search(query) } } }
                 .awaitAll()
             val merged = mergeCatalogSearchResults(
                 CatalogVisibility.filterExplicitSearch(
@@ -96,7 +106,7 @@ class SearchViewModel(
             // Distinguish "nobody had a match" (Loaded, empty -> "No results")
             // from "every source errored" (Error -> tells the user it's a
             // connection problem, not an empty catalog).
-            val allFailed = providers.isNotEmpty() && outcomes.all { it.isFailure }
+            val allFailed = requests.isNotEmpty() && outcomes.all { it.isFailure }
             _state.value = if (allFailed) {
                 SearchState.Error("couldn't reach any source — check the box's connection")
             } else {

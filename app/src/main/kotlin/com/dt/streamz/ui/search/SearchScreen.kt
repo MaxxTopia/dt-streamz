@@ -213,7 +213,14 @@ fun SearchScreen(
                 editorOpen = false
             },
             suggestionsProvider = suggestProvider?.let { p -> { q ->
-                p.suggest(q).filter { label ->
+                // The private xxx unlock has a visible title index as well as
+                // the result fan-out in SearchViewModel. Keep these labels in
+                // the editor only for that exact paused-session query.
+                val privateLabels = CatalogVisibility.privateAdultSearchLabels(
+                    q,
+                    allowSearchOnly = privateSession,
+                )
+                (privateLabels + p.suggest(q)).distinct().filter { label ->
                     CatalogVisibility.isSuggestionVisible(q, label, allowSearchOnly = privateSession)
                 }
             } },

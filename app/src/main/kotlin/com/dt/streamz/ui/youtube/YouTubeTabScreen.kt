@@ -1,5 +1,6 @@
 package com.dt.streamz.ui.youtube
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,8 @@ import androidx.compose.foundation.lazy.items as rowItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -455,11 +458,11 @@ private fun ResultsGrid(
         columns = GridCells.Fixed(4),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        // Keep the final row above the TV safe area/remote-navigation edge.
-        // The destination is now given the exact remaining viewport by
-        // TabsDestination; this extra breathing room also keeps the focused
-        // card glow and its title/subtitle/date clear at the scroll boundary.
-        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
+        // Keep enough scroll room for the complete card, including its
+        // metadata, to be brought above the TV safe area/remote-navigation
+        // edge. The card also owns an explicit bring-into-view request below;
+        // padding alone only moves the thumbnail's focus target reliably.
+        contentPadding = PaddingValues(top = 4.dp, bottom = 160.dp),
         modifier = modifier,
     ) {
         items(results, key = { "${it.providerId}:${it.id}" }) { result ->
@@ -478,6 +481,7 @@ private fun ResultsGrid(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun VideoCard(
     result: SearchResult,
     modifier: Modifier = Modifier,
@@ -486,11 +490,21 @@ private fun VideoCard(
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val bringIntoViewScope = rememberCoroutineScope()
     Column(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
             .padding(bottom = 4.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged {
+                focused = it.hasFocus
+                if (it.hasFocus) {
+                    bringIntoViewScope.launch {
+                        bringIntoViewRequester.bringIntoView()
+                    }
+                }
+            }
             .then(
                 onRequestRemove?.let { remove ->
                     Modifier.onMenuKeyUp(focused, remove)

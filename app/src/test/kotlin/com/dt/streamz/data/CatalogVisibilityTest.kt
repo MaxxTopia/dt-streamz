@@ -14,10 +14,7 @@ class CatalogVisibilityTest {
 
         assertTrue(CatalogVisibility.isSearchOnly(hidden))
         assertEquals(listOf(ordinary), CatalogVisibility.filterBrowse(listOf(hidden, ordinary)))
-        assertEquals(
-            listOf(hidden),
-            CatalogVisibility.filterExplicitSearch("girls gone wild", listOf(hidden)),
-        )
+        assertTrue(CatalogVisibility.filterExplicitSearch("girls gone wild", listOf(hidden)).isEmpty())
     }
 
     @Test
@@ -29,12 +26,9 @@ class CatalogVisibilityTest {
         assertTrue(CatalogVisibility.isSearchOnly(relatedHidden))
         assertTrue(CatalogVisibility.filterExplicitSearch("bikini", listOf(hidden)).isEmpty())
         assertTrue(CatalogVisibility.filterExplicitSearch("bikini", listOf(relatedHidden)).isEmpty())
-        assertEquals(
-            listOf(relatedHidden),
-            CatalogVisibility.filterExplicitSearch("bikini jones", listOf(relatedHidden)),
-        )
+        assertTrue(CatalogVisibility.filterExplicitSearch("bikini jones", listOf(relatedHidden)).isEmpty())
         assertFalse(CatalogVisibility.isSuggestionVisible("girls", "Girls Gone Wild Games"))
-        assertTrue(CatalogVisibility.isSuggestionVisible("girls gone", "Girls Gone Wild Games"))
+        assertFalse(CatalogVisibility.isSuggestionVisible("girls gone", "Girls Gone Wild Games"))
     }
 
     @Test
@@ -101,9 +95,65 @@ class CatalogVisibilityTest {
             "Digital Playground: Superhero Parody",
             "Wicked: Horror Parody",
             "Brazzers: Franchise Parody",
+            "Emmanuelle",
+            "Red Shoe Diaries",
+            "The Girlfriend Experience",
+            "Secret Diary of a Call Girl",
+            "Nymphomaniac",
+            "Shortbus",
         )
 
         assertTrue(requestedTitles.all(CatalogVisibility::isSearchOnlyTitle))
+    }
+
+    @Test
+    fun newlyAddedAdultTitlesRequirePrivateSearchMode() {
+        val requested = listOf(
+            result("Emmanuelle"),
+            result("Red Shoe Diaries"),
+            result("The Girlfriend Experience"),
+            result("Secret Diary of a Call Girl"),
+            result("Nymphomaniac"),
+            result("Shortbus"),
+        )
+
+        assertTrue(CatalogVisibility.filterBrowse(requested).isEmpty())
+        assertTrue(CatalogVisibility.filterExplicitSearch("red shoe", requested).isEmpty())
+        assertEquals(
+            listOf(requested[1]),
+            CatalogVisibility.filterExplicitSearch("red shoe", requested, allowSearchOnly = true),
+        )
+    }
+
+    @Test
+    fun exactPrivateXxxUnlockRevealsOnlyInPausedSession() {
+        val requested = listOf(
+            result("Batman XXX: A Porn Parody"),
+            result("The Dark Knight XXX: A Porn Parody"),
+            result("Black Clover"),
+        )
+
+        assertTrue(CatalogVisibility.isPrivateAdultUnlockQuery("XXX"))
+        assertFalse(CatalogVisibility.isPrivateAdultUnlockQuery("xxx movies"))
+        assertEquals(
+            listOf(requested[2]),
+            CatalogVisibility.filterExplicitSearch("xxx", requested),
+        )
+        assertEquals(
+            listOf(requested[2]),
+            CatalogVisibility.filterExplicitSearch("xxx", requested, allowSearchOnly = true),
+        )
+        assertTrue(CatalogVisibility.privateAdultSearchQueries("xxx", allowSearchOnly = true).isEmpty())
+        assertTrue(CatalogVisibility.privateAdultSearchQueries("xxx", allowSearchOnly = false).isEmpty())
+        assertFalse(CatalogVisibility.isPrivateAdultCatalogTitle("Batman XXX: A Porn Parody"))
+        assertFalse(CatalogVisibility.isSuggestionVisible("xxx", "Batman XXX: A Porn Parody"))
+        assertFalse(
+            CatalogVisibility.isSuggestionVisible(
+                "xxx",
+                "Batman XXX: A Porn Parody",
+                allowSearchOnly = true,
+            ),
+        )
     }
 
     @Test
@@ -115,11 +165,8 @@ class CatalogVisibilityTest {
         assertTrue(CatalogVisibility.isSearchOnly(hypnotika))
         assertTrue(CatalogVisibility.isSearchOnly(cinderella))
         assertEquals(listOf(ordinary), CatalogVisibility.filterBrowse(listOf(hypnotika, cinderella, ordinary)))
-        assertEquals(listOf(hypnotika), CatalogVisibility.filterExplicitSearch("hypnotika", listOf(hypnotika)))
-        assertEquals(
-            listOf(cinderella),
-            CatalogVisibility.filterExplicitSearch("cinderella hot night", listOf(cinderella)),
-        )
+        assertTrue(CatalogVisibility.filterExplicitSearch("hypnotika", listOf(hypnotika)).isEmpty())
+        assertTrue(CatalogVisibility.filterExplicitSearch("cinderella hot night", listOf(cinderella)).isEmpty())
     }
 
     @Test

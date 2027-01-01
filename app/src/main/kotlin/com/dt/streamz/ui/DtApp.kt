@@ -83,6 +83,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val MAX_ANIME_PLAYBACK_RECOVERY_ATTEMPTS = 2
 private const val ANIME_PLAYBACK_RECOVERY_BACKOFF_MS = 1_200L
@@ -164,6 +165,10 @@ fun DtApp() {
     // signed URL. The URL history prevents a provider from returning the same
     // dead edge until the player is stuck again.
     var playbackRecoveryKey by remember { mutableStateOf<String?>(null) }
+    // An end event can arrive through both the JS bridge and the compatibility
+    // URL sentinel on some WebView builds. Keep only one source-probing walk
+    // active so autoplay cannot replace the player twice.
+    val youtubeAutoplayInFlight = remember { AtomicBoolean(false) }
 
     fun beginPlayback(key: String, work: suspend () -> Unit) {
         if (openingPlaybackKey != null) return
@@ -443,52 +448,60 @@ fun DtApp() {
     // single-candidate path sent the user back to the tabs whenever the top
     // related item was unplayable, which felt like autoplay was off.
     fun playYouTubeRelated(videoId: String?) {
+        if (!youtubeAutoplayInFlight.compareAndSet(false, true)) return
         if (videoId == null) {
             Toast.makeText(ctx, "No next YouTube video is available", Toast.LENGTH_SHORT).show()
+            youtubeAutoplayInFlight.set(false)
             return
         }
         scope.launch {
-            val provider = registry.get("youtube")
-            val ep = com.dt.streamz.data.Episode(id = "watch", number = 1, title = "Watch")
-            val rich = runCatching { provider.relatedResults(videoId) }
-                .getOrDefault(emptyList())
-            val ids = (rich.map { it.id } +
-                if (rich.isNotEmpty()) emptyList() else {
-                    runCatching { provider.related(videoId) }.getOrDefault(emptyList())
-                })
-                .filter { it.isNotBlank() && it != videoId }
-                .distinct()
-                .take(6)
+            try {
+                val provider = registry.get("youtube")
+                val ep = com.dt.streamz.data.Episode(id = "watch", number = 1, title = "Watch")
+                val rich = runCatching { provider.relatedResults(videoId) }
+                    .getOrDefault(emptyList())
+                val ids = (rich.map { it.id } +
+                    if (rich.isNotEmpty()) emptyList() else {
+                        runCatching { provider.related(videoId) }.getOrDefault(emptyList())
+                    })
+                    .filter { it.isNotBlank() && it != videoId }
+                    .distinct()
+                    .take(6)
 
-            if (ids.isEmpty()) {
-                Toast.makeText(ctx, "No next YouTube video is available", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
+                if (ids.isEmpty()) {
+                    Toast.makeText(ctx, "No next YouTube video is available", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
 
-            val resolved = kotlinx.coroutines.supervisorScope {
-                ids.map { nextId ->
-                    async {
-                        val sources = runCatching { provider.streams(nextId, ep) }
-                            .getOrDefault(emptyList())
-                        nextId to routeForSources("YouTube", sources, "youtube", nextId, "watch")
-                    }
-                }.awaitAll()
-            }
-            val selected = resolved.firstOrNull { it.second != null }
-            if (selected == null) {
-                // Keep the current player visible. A broken recommendation is
-                // not a navigation event and must not eject the user to tabs.
-                Toast.makeText(ctx, "Next video is unavailable; staying in YouTube", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
+                val resolved = kotlinx.coroutines.supervisorScope {
+                    ids.map { nextId ->
+                        async {
+                            val sources = runCatching { provider.streams(nextId, ep) }
+                                .getOrDefault(emptyList())
+                            nextId to routeForSources("YouTube", sources, "youtube", nextId, "watch")
+                        }
+                    }.awaitAll()
+                }
+                val selected = resolved.firstOrNull { it.second != null }
+                if (selected == null) {
+                    // Keep the current player visible. A broken recommendation
+                    // is not a navigation event and must not eject the user to
+                    // tabs.
+                    Toast.makeText(ctx, "Next video is unavailable; staying in YouTube", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
 
-            val nextId = selected.first
-            val metadata = rich.firstOrNull { it.id == nextId }
-            app.youtubeInterests.recordWatch(nextId, metadata?.title, metadata?.poster)
-            com.dt.streamz.scraper.BrowseCache.invalidate("youtube")
-            // Swap the finished video for the next in place (BACK still returns
-            // to the YouTube tab, not a chain of auto-played videos).
-            replaceTop(selected.second!!)
+                val nextId = selected.first
+                val metadata = rich.firstOrNull { it.id == nextId }
+                app.youtubeInterests.recordWatch(nextId, metadata?.title, metadata?.poster)
+                com.dt.streamz.scraper.BrowseCache.invalidate("youtube")
+                // Swap the finished video for the next in place (BACK still
+                // returns to the YouTube tab, not a chain of auto-played
+                // videos).
+                replaceTop(selected.second!!)
+            } finally {
+                youtubeAutoplayInFlight.set(false)
+            }
         }
     }
 
@@ -1100,6 +1113,7 @@ fun DtApp() {
                         app.youtubeInterests.recordWatch(videoId, videoTitle, poster)
                         com.dt.streamz.scraper.BrowseCache.invalidate("youtube")
                     },
+                    onYoutubeAutoplayNext = { videoId -> playYouTubeRelated(videoId) },
                     // Episodic embed (TV/anime, not movies/YouTube) gets the
                     // Netflix-style D-pad control bar (press UP) + best-effort
                     // auto-play-next when the embed reports the video ended.

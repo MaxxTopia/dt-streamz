@@ -633,7 +633,10 @@ class AniListProvider : Provider {
             title = "TOUGEN ANKI: Nikko Kegon Falls Arc", poster = TOUGEN_ANKI_S2_POSTER,
             year = 2026, kind = MediaKind.Anime,
         )
-        private const val CURRENT_SEASON_FALLBACK_EPISODES = 10
+        // Black Clover Season 2 is a 13-episode season. Keep the known season
+        // complete when AniList is temporarily unreachable; source selection
+        // still decides independently whether each episode has Sub or Dub.
+        private const val CURRENT_SEASON_FALLBACK_EPISODES = 13
 
         private const val MEDIA_FIELDS =
             "id idMal duration title{romaji english} episodes coverImage{large} seasonYear format"

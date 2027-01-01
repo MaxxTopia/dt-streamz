@@ -4,6 +4,50 @@ This is the recovery and release boundary for the Android TV/VSeeBox player.
 The emulator and source build cannot substitute for playback on the physical
 box, its DNS, and its network.
 
+## v0.4.134 YouTube, Twitch, and private-search boundary (2027-01-01, release candidate)
+
+- Scope: repair the YouTube recommendation viewport and autoplay path, improve
+  recommendation diversity, keep Black Clover Season 2 episode identity honest,
+  make Twitch channel/archive navigation usable with a TV remote, and keep the
+  private `xxx` shelf fail-closed for titles without verified playback.
+- YouTube: the focused recommendation card now requests its complete metadata
+  block into view, watched-interest queries are compacted and diversified, and
+  end-of-video autoplay asks the parent resolver to probe several related IDs
+  before replacing the player with a route that has sources.
+- Twitch: the native HLS VOD route was retained and verified against a current
+  token plus HTTP-200 HLS manifest. If Twitch's public `searchFor` field returns
+  an integrity challenge, an exact login or `twitch.tv/name` falls back to the
+  ordinary `user` query. Archive pagination uses the last edge cursor when
+  Twitch returns a blank `pageInfo.endCursor`; focused cards bring the title,
+  date, and duration into the visible TV viewport.
+- Private catalog boundary: the explicit parody candidates are not indexed in
+  the private `xxx` fan-out because the current VidSrc/KeepFast/VidNest probes
+  did not produce a verified playable route. No synthetic URL or dead explicit
+  card was shipped. Existing search-only presentation filtering remains out of
+  browse, For You, and recommendations.
+- Black Clover: the current AniList identity fallback lists Season 2 episodes
+  1-13. The current provider check returns a playable Sub route for episode 11
+  and no verified English Dub route; the app does not fabricate or label a dub
+  source as available.
+- Local verification: `:app:testDebugUnitTest`, `:app:lintDebug`, exact
+  `:app:assembleDebug :app:assembleRelease`, `git diff --check`, release APK
+  package/version inspection, and v2 APK signing verification passed. The
+  release APK is package `com.dt.streamz`, versionCode 148, versionName
+  0.4.134, SHA-256
+  `0e90449448d2eea6d90719b3c8f7010dc8f0396062107c813ea82c60d71fc746`.
+- Live provider probes: Twitch VOD `2973274165` for `aussieantics` returned a
+  playback token and HTTP 200 HLS manifest; the channel archive returned 12
+  VODs and a usable last-edge cursor. Twitch directory search returned an
+  integrity challenge, while the exact-login `user` query returned the channel.
+- Release state: versionCode 148/versionName 0.4.134 is built locally and is
+  awaiting the authorized tag push and GitHub Actions release publication.
+- Device boundary: no Android emulator or physical VSeeBox is connected in
+  this session. The box still owns final D-pad viewport, decoder, network,
+  sustained YouTube autoplay, Twitch seek, and long-archive acceptance.
+- Best next move: publish the reviewed `v0.4.134` tag, verify the hosted APK and
+  updater metadata, then install it on the physical box and run the acceptance
+  checklist in `CONTINUITY-2026-12-31-youtube-blackclover-followup.md`.
+
 ## v0.4.133 TV viewport boundary repair (2026-12-29, live)
 
 - Scope: fix the YouTube recommendation grid's last-row clipping on Android TV

@@ -10,6 +10,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -321,6 +322,10 @@ fun WebPlayerScreen(
     // Records a video selected by autoplay or the native Up next rail with its
     // metadata, so the next recommendation refresh has the actual watch title.
     onYoutubeAutoplay: (videoId: String, title: String?, poster: String?) -> Unit = { _, _, _ -> },
+    // Preferred autoplay handoff. DtApp uses this to probe related candidates
+    // through the normal playable-source resolver before replacing the player.
+    // The in-place resolver below remains as a fallback for standalone callers.
+    onYoutubeAutoplayNext: ((videoId: String) -> Unit)? = null,
     // Episodic embed (TV/anime): show the D-pad control bar (press UP) with
     // Prev/Next-episode, and wire best-effort auto-play-next.
     showNextPrev: Boolean = false,
@@ -346,6 +351,7 @@ fun WebPlayerScreen(
     val serverStats = app?.serverStats
     val onProgressCb by rememberUpdatedState(onProgress)
     val onYoutubeAutoplayCb by rememberUpdatedState(onYoutubeAutoplay)
+    val onYoutubeAutoplayNextCb by rememberUpdatedState(onYoutubeAutoplayNext)
     val resumeAtMs = startPositionMs.coerceAtLeast(0L)
 
     // Active mirror walks: 0 = original embedUrl, 1.. = fallbacks[i-1].
@@ -852,15 +858,19 @@ fun WebPlayerScreen(
     }
 
     // YouTube autoplay: when a video ends the wrapper pings `ytnext://`; we
-    // resolve rich related results first, fall back to ID results only when
-    // necessary, and load an unseen candidate in-place. No fresh related ->
-    // we simply stop on the current player instead of returning to tabs.
+    // hand the current ID to DtApp's playable-source resolver when available.
+    // Standalone callers still use the old in-place related-ID fallback.
     fun cycleToNextYouTube() {
-        if (youtubeRelatedResults == null && youtubeRelated == null) return
+        if (onYoutubeAutoplayNextCb == null && youtubeRelatedResults == null && youtubeRelated == null) return
         val cur = ytCurrentId.value ?: return
         if (!ytAutoplayInFlight.compareAndSet(false, true)) return
         ytScope.launch {
             try {
+                onYoutubeAutoplayNextCb?.let { resolver ->
+                    DebugLog.i(TAG, "yt autoplay handoff to playable-source resolver for $cur")
+                    resolver(cur)
+                    return@launch
+                }
                 val rich = runCatching {
                     youtubeRelatedResults?.invoke(cur).orEmpty()
                 }.getOrDefault(emptyList())
@@ -1009,6 +1019,22 @@ fun WebPlayerScreen(
                             .bufferedReader()
                             .use { it.readText() }
                     }.getOrNull() ?: ""
+                    // The wrapper is app-owned, so a narrow JS bridge gives
+                    // the IFrame API a reliable end signal on WebView builds
+                    // that do not dispatch custom-scheme navigations through
+                    // shouldOverrideUrlLoading. Third-party pages get the
+                    // bridge object too, but the live ytembed guard makes it
+                    // inert outside our YouTube wrapper.
+                    addJavascriptInterface(
+                        YouTubePlaybackBridge {
+                            if (ytEmbedActive.value) {
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    cycleToNextYouTube()
+                                }
+                            }
+                        },
+                        YOUTUBE_BRIDGE_NAME,
+                    )
                     webViewClient = EmbedWebViewClient(
                         blocker = blocker,
                         cosmeticCss = cosmeticCss,
@@ -2798,6 +2824,16 @@ private const val DESKTOP_UA =
 private const val YT_EMBED_SCHEME = "ytembed://"
 /** Base origin we host the embed under so the IFrame API has a real origin. */
 private const val YT_EMBED_BASE = "https://www.youtube-nocookie.com"
+/** Narrow bridge used only by the app-owned YouTube wrapper document. */
+private class YouTubePlaybackBridge(
+    private val onVideoEnded: () -> Unit,
+) {
+    @JavascriptInterface
+    fun onVideoEnded() = onVideoEnded.invoke()
+}
+
+private const val YOUTUBE_BRIDGE_NAME = "DtStreamzYouTube"
+
 /** Navigation sentinel the wrapper hits when the video blocks embedding. */
 private const val YT_FALLBACK_SCHEME = "ytfallback"
 /** Navigation sentinel the wrapper hits when the current video ends. */
@@ -2891,7 +2927,7 @@ private val YT_EMBED_TEMPLATE = """
         onStateChange: function (e) {
           // ENDED (0): tell native to queue a related video so playback
           // cycles YouTube-style instead of stopping on the end screen.
-          if (e.data === 0) { window.location.href = 'ytnext://end'; }
+          if (e.data === 0) { notifyVideoEnded(); }
         },
         onError: function (e) {
           if (e.data == 101 || e.data == 150) {
@@ -2900,6 +2936,17 @@ private val YT_EMBED_TEMPLATE = """
         }
       }
     });
+  }
+  function notifyVideoEnded() {
+    try {
+      if (window.DtStreamzYouTube && DtStreamzYouTube.onVideoEnded) {
+        DtStreamzYouTube.onVideoEnded();
+        return;
+      }
+    } catch (x) {}
+    // Compatibility fallback for WebView builds where the bridge is not
+    // exposed; native consumes this sentinel in shouldOverrideUrlLoading.
+    window.location.href = 'ytnext://end';
   }
   // Native D-pad bridge (called via evaluateJavascript).
   function ytSeek(d) {

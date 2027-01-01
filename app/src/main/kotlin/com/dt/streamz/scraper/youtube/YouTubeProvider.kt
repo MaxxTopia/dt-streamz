@@ -65,10 +65,9 @@ class YouTubeProvider(
     // related-video shelf for a watched ID.
     private val recentSearchTerms: suspend () -> List<String> = { emptyList() },
     // Titles are persisted alongside watched IDs so a cold process can still
-    // identify and suppress exact-topic duplicates when the related shelf
-    // is thin. They are deliberately NOT searched as a recommendation seed:
-    // doing that turns one watched story into a shelf full of that same
-    // story from different creators.
+    // identify exact-topic duplicates and build a short subject query when the
+    // related shelf is thin. The query uses only a few non-generic title words;
+    // it is a bounded interest signal, not a full-title clone search.
     private val recentWatchTitles: suspend () -> List<String> = { emptyList() },
     // Max video height the native extractor will pick, read live from the
     // user's quality preference. Defaults to 1080 so the provider still works
@@ -102,7 +101,8 @@ class YouTubeProvider(
         // shows can't drift this grid.
         //
         // Tiers drained in priority order: related-from-watches first, then
-        // explicit search interests, then generic filler only to top up.
+        // explicit search interests, then a bounded watched-title interest
+        // tier, then generic filler only to top up.
         val watchIds = runCatching { recentWatchIds() }.getOrNull().orEmpty().distinct().take(5)
         val searchTerms = runCatching { recentSearchTerms() }.getOrNull().orEmpty()
             .map { it.trim() }
@@ -114,6 +114,10 @@ class YouTubeProvider(
             .filter { it.length >= 3 }
             .distinctBy { it.lowercase() }
             .take(3)
+        val watchedInterestQueries = watchedTitleTerms
+            .mapNotNull(YouTubeRecommendationDiversity::recommendationQuery)
+            .distinctBy { it.lowercase() }
+            .take(3)
 
         // Tier 1: YouTube's own recommendations for what you watched.
         val relatedTier = watchIds.map { id ->
@@ -121,13 +125,18 @@ class YouTubeProvider(
         }.awaitAll()
         // Tier 2: explicit searches from the YouTube tab. This keeps the feed
         // useful even when a watched video's related shelf is empty or blocked.
-        // Watched titles are intentionally absent; they are a diversity guard,
-        // not a query, so the shelf moves on to other things the user may like.
         val interestTier = searchTerms
             .map { term ->
             async(Dispatchers.IO) { runCatching { innertube.search(term) }.getOrNull()?.videos.orEmpty() }
             }.awaitAll()
-        // Tier 3: generic popular filler (also the entire grid at cold start).
+        // Tier 3: a bounded subject signal from watched titles. This is what
+        // keeps a cold process aligned with what was watched even if YouTube's
+        // related graph is sparse; it is not allowed to take over the shelf.
+        val watchedInterestTier = watchedInterestQueries
+            .map { query ->
+                async(Dispatchers.IO) { runCatching { innertube.search(query) }.getOrNull()?.videos.orEmpty() }
+            }.awaitAll()
+        // Tier 4: generic popular filler (also the entire grid at cold start).
         val fillerTier = RECOMMEND_SEEDS.map { seed ->
             async(Dispatchers.IO) { runCatching { innertube.search(seed) }.getOrNull()?.videos.orEmpty() }
         }.awaitAll()
@@ -143,7 +152,11 @@ class YouTubeProvider(
         fun drain(
             tier: List<List<YtVideo>>,
             suppressWatchedTopics: Boolean = watchedTitleTerms.isNotEmpty(),
+            maxAdditional: Int = 24,
         ): Boolean {
+            if (out.size >= 24) return true
+            val targetSize = minOf(24, out.size + maxAdditional.coerceAtLeast(0))
+            if (targetSize <= out.size) return false
             val maxLen = tier.maxOfOrNull { it.size } ?: 0
             for (i in 0 until maxLen) {
                 for (videos in tier) {
@@ -162,13 +175,20 @@ class YouTubeProvider(
                             channelCounts[channel] = (channelCounts[channel] ?: 0) + 1
                         }
                     }
-                    if (out.size >= 24) return true
+                    if (out.size >= targetSize) return out.size >= 24
                 }
             }
             return false
         }
-        if (drain(relatedTier)) return@coroutineScope out
-        if (drain(interestTier)) return@coroutineScope out
+        if (drain(relatedTier, maxAdditional = 12)) return@coroutineScope out
+        if (drain(interestTier, maxAdditional = 6)) return@coroutineScope out
+        // This tier is intentionally allowed to keep the user's broad topic;
+        // the query is already compacted and the already-watched IDs remain
+        // excluded. Suppressing it would erase the very interest signal it
+        // exists to recover.
+        if (drain(watchedInterestTier, suppressWatchedTopics = false, maxAdditional = 6)) {
+            return@coroutineScope out
+        }
         drain(fillerTier)
         if (out.isNotEmpty()) return@coroutineScope out
 
@@ -464,7 +484,9 @@ class YouTubeProvider(
         // topic when YouTube offers one. We deliberately do not fall back to a
         // bare ID with no title: an unlabelled result cannot be language- or
         // topic-checked safely.
-        relatedVideosFor(videoIdOf(titleId)).map { it.videoId }
+        val direct = relatedVideosFor(videoIdOf(titleId)).map { it.videoId }
+        if (direct.isNotEmpty()) direct
+        else browse().filterNot { it.id == videoIdOf(titleId) }.map { it.id }.take(12)
     }
 
     /**
@@ -473,7 +495,10 @@ class YouTubeProvider(
      * filtered to non-live, English titles (matching the rest of the feed).
      */
     override suspend fun relatedResults(titleId: String): List<SearchResult> = withContext(Dispatchers.IO) {
-        relatedVideosFor(videoIdOf(titleId)).map { it.toSearchResult() }
+        val videoId = videoIdOf(titleId)
+        val direct = relatedVideosFor(videoId).map { it.toSearchResult() }
+        if (direct.isNotEmpty()) direct
+        else browse().filterNot { it.id == videoId }.take(12)
     }
 
     /** Confirm a video is broadcasting live right now (drops ended streams). */
