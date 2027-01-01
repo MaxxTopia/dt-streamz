@@ -2,8 +2,26 @@
 
 Date: 2026-12-31
 Repository: `C:\Users\Diggy\Documents\Codex\2026-12-29\on\work\viewmaxxing-apk-task`
-Base: `origin/main` at `0fab007` (v0.4.133 live-verification note)
+Base: `origin/main` at `d40e4ee` (v0.4.134 live-verification note)
 Branch: `codex/v0.4.134-youtube-blackclover`
+
+## v0.4.135 Twitch usage follow-up
+
+- The isolated worktree now adds a browse-first pinned-channel path: selecting
+  a pinned card opens that channel's past-broadcast section and brings it into
+  view; `Watch live` remains an explicit action in the archive header.
+- The Twitch tab now renders unfinished local VOD progress in a `Continue
+  watching` row. Selecting a row reuses the existing channel-bound native HLS
+  resolver and resume position.
+- Older-page failures preserve the already-loaded archive and offer
+  `Retry older broadcasts`; repeated cursors stop pagination instead of
+  refetching the same page forever. Card channel/date metadata is ellipsized.
+- `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`,
+  `:app:assembleRelease`, and `git diff --check` passed before the version bump.
+- The release is still pending at this checkpoint; the physical VSeeBox and
+  real remote remain unverified. After publishing, verify the hosted APK and
+  updater metadata, then run the box path: pinned channel -> archive -> VOD ->
+  seek/back -> Continue watching -> Watch live.
 
 ## Scope and acceptance
 

@@ -4,6 +4,32 @@ This is the recovery and release boundary for the Android TV/VSeeBox player.
 The emulator and source build cannot substitute for playback on the physical
 box, its DNS, and its network.
 
+## v0.4.135 Twitch TV usage follow-up (2027-01-01, release candidate)
+
+- Scope: make the Twitch tab faster to use with a TV remote when browsing
+  channels, returning to unfinished VODs, and paging through a long archive.
+- Pinned channel cards now select that channel's archive and bring the archive
+  section into view. The archive header keeps the explicit `Watch live` action,
+  so the remote has a predictable browse-first path instead of making a pinned
+  card jump straight into playback.
+- Twitch now shows a local `Continue watching` row from the existing VOD
+  progress store. Selecting a row reconstructs the same channel-bound VOD
+  identity and uses the existing native HLS/resume route; no viewing history is
+  sent off the device.
+- If a later archive page fails, the already-loaded broadcasts stay visible and
+  `Retry older broadcasts` repeats that page. A repeated upstream cursor stops
+  pagination rather than offering an infinite button for the same page. Channel
+  and date metadata are single-line ellipsized so it cannot push the card's
+  bottom edge out of view.
+- Local verification before release: `:app:testDebugUnitTest`,
+  `:app:lintDebug`, `:app:assembleDebug`, `:app:assembleRelease`, and
+  `git diff --check` pass. No Android device or emulator is connected, so the
+  physical D-pad, archive scroll, VOD resume, seek, decoder, and long-session
+  checks remain Diggy's device gate.
+- Release state: v0.4.135 is prepared in the isolated worktree but has not yet
+  been pushed or published. Do not treat this candidate as live until the tag,
+  hosted APK, and updater endpoint are checked.
+
 ## v0.4.134 YouTube, Twitch, and private-search boundary (2027-01-01, live)
 
 - Scope: repair the YouTube recommendation viewport and autoplay path, improve

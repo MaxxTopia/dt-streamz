@@ -81,11 +81,13 @@ fun TwitchScreen(
     var pastHasMore by remember { mutableStateOf(false) }
     var pastLoading by remember { mutableStateOf(false) }
     var pastError by remember { mutableStateOf<String?>(null) }
+    var pastErrorFromOlderPage by remember { mutableStateOf(false) }
     var pastRefreshNonce by remember { mutableStateOf(0) }
     var archiveFilter by remember { mutableStateOf("") }
     var showArchiveFilterDialog by remember { mutableStateOf(false) }
     val resolver = remember { TwitchStreamResolver() }
     val searchButtonFocus = remember { FocusRequester() }
+    val archiveBringIntoViewRequester = remember { BringIntoViewRequester() }
 
     LaunchedEffect(Unit) {
         delay(100)
@@ -143,6 +145,7 @@ fun TwitchScreen(
             pastHasMore = false
             pastLoading = false
             pastError = null
+            pastErrorFromOlderPage = false
             return@LaunchedEffect
         }
         pastLoading = true
@@ -150,6 +153,7 @@ fun TwitchScreen(
         pastHasMore = false
         pastBroadcasts = null
         pastError = null
+        pastErrorFromOlderPage = false
         when (val result = loadTwitchResult { resolver.pastBroadcastsResult(channel.login) }) {
             is TwitchResult.Success -> {
                 val page = result.value
@@ -159,9 +163,19 @@ fun TwitchScreen(
                 // web query. Do not render a button that would simply reload page one.
                 pastHasMore = page.hasNextPage && page.endCursor != null
             }
-            is TwitchResult.Failure -> pastError = result.reason
+            is TwitchResult.Failure -> {
+                pastError = result.reason
+                pastErrorFromOlderPage = false
+            }
         }
         pastLoading = false
+    }
+
+    LaunchedEffect(selectedChannel?.login) {
+        if (selectedChannel != null) {
+            delay(80)
+            runCatching { archiveBringIntoViewRequester.bringIntoView() }
+        }
     }
 
     fun loadOlderBroadcasts() {
@@ -177,10 +191,22 @@ fun TwitchScreen(
                 is TwitchResult.Success -> {
                     val page = result.value
                     pastBroadcasts = (pastBroadcasts.orEmpty() + page.vods).distinctBy { it.id }
-                    pastCursor = page.endCursor
-                    pastHasMore = page.hasNextPage && page.endCursor != null
+                    // Some upstream responses repeat the cursor while still
+                    // claiming another page exists. Stop there instead of
+                    // offering an infinite button that keeps fetching the
+                    // same page.
+                    val nextCursor = page.endCursor
+                        ?.takeIf { it.isNotBlank() && it != cursor }
+                    pastCursor = nextCursor
+                    pastHasMore = page.hasNextPage && nextCursor != null
+                    pastErrorFromOlderPage = false
                 }
-                is TwitchResult.Failure -> pastError = result.reason
+                is TwitchResult.Failure -> {
+                    // Keep the page already on screen. A retry should repeat
+                    // this page, not throw away the archive and reload page 1.
+                    pastError = result.reason
+                    pastErrorFromOlderPage = true
+                }
             }
             pastLoading = false
         }
@@ -222,11 +248,46 @@ fun TwitchScreen(
         Text(
             text = when {
                 channels.isEmpty() -> "No pinned channels — add one with the + card, or search Twitch."
-                else -> "Live channels first · refreshes every minute · press MENU to remove. Search a login for its archive."
+                else -> "Select a pinned channel to browse its archive · use Watch live there · press MENU to remove."
             },
             style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
             color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
         )
+
+        val continueWatching = app.twitchVodProgress.entries()
+            .filter { it.channel.isNotBlank() }
+        if (continueWatching.isNotEmpty()) {
+            Text(
+                text = "Continue watching",
+                style = androidx.tv.material3.MaterialTheme.typography.titleSmall,
+                color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(continueWatching, key = { "continue-${it.vodId}" }) { entry ->
+                    val broadcast = TwitchVod(
+                        id = entry.vodId,
+                        title = entry.title.ifBlank { "Twitch broadcast" },
+                        createdAt = "",
+                        lengthSeconds = (entry.durationMs / 1000L)
+                            .coerceIn(0L, Int.MAX_VALUE.toLong())
+                            .toInt(),
+                        thumbnailUrl = entry.thumbnail,
+                    )
+                    BroadcastCard(
+                        broadcast = broadcast,
+                        channelLabel = entry.channel,
+                        resumeMs = ProgressMath.resumePosition(
+                            entry.positionMs,
+                            entry.durationMs,
+                        ),
+                        onClick = { onOpenBroadcast(entry.channel, broadcast) },
+                    )
+                }
+            }
+        }
 
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -238,7 +299,17 @@ fun TwitchScreen(
                     enabled = true,
                     live = liveStatus[channel],
                     checked = liveStatus.containsKey(channel),
-                    onClick = { onOpenChannel(channel) },
+                    onClick = {
+                        searchQuery = ""
+                        searchResults = null
+                        searchError = null
+                        selectedChannel = TwitchChannel(
+                            login = channel,
+                            displayName = channel,
+                        )
+                        archiveFilter = ""
+                        pastRefreshNonce++
+                    },
                     onRequestRemove = {
                         scope.launch {
                             app.pinnedChannels.remove(channel)
@@ -292,91 +363,113 @@ fun TwitchScreen(
         }
 
         selectedChannel?.let { channel ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(archiveBringIntoViewRequester),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "${channel.displayName} · past broadcasts",
-                    style = androidx.tv.material3.MaterialTheme.typography.titleSmall,
-                    color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
-                )
-                RefreshButton(
-                    label = "Watch live",
-                    enabled = true,
-                    onClick = { onOpenChannel(channel.login) },
-                )
-                RefreshButton(
-                    label = if (pastLoading) "Loading…" else "Refresh archive",
-                    enabled = !pastLoading,
-                    onClick = { if (!pastLoading) pastRefreshNonce++ },
-                )
-                RefreshButton(
-                    label = "Pin channel",
-                    enabled = true,
-                    onClick = {
-                        scope.launch {
-                            app.pinnedChannels.add(channel.login)
-                            Toast.makeText(ctx, "Pinned ${channel.displayName}", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                )
-                RefreshButton(
-                    label = if (archiveFilter.isBlank()) "Filter archive" else "Filter: $archiveFilter",
-                    enabled = true,
-                    onClick = { showArchiveFilterDialog = true },
-                )
-            }
-            val vods = pastBroadcasts
-            if (pastLoading) {
-                Text(
-                    text = "Loading recent broadcasts…",
-                    style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
-                    color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
-                )
-            } else if (pastError != null) {
-                TwitchErrorRow(
-                    reason = pastError!!,
-                    onRetry = { if (!pastLoading) pastRefreshNonce++ },
-                )
-            } else if (vods != null && vods.isEmpty()) {
-                Text(
-                    text = "No saved broadcasts were returned for this channel.",
-                    style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
-                    color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
-                )
-            } else if (vods != null) {
-                val visibleVods = vods.filter {
-                    archiveFilter.isBlank() || it.title.contains(archiveFilter, ignoreCase = true)
-                }
-                if (visibleVods.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
-                        text = "No archived broadcasts match \"$archiveFilter\".",
+                        text = "${channel.displayName} · past broadcasts",
+                        style = androidx.tv.material3.MaterialTheme.typography.titleSmall,
+                        color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f),
+                    )
+                    RefreshButton(
+                        label = "Watch live",
+                        enabled = true,
+                        onClick = { onOpenChannel(channel.login) },
+                    )
+                    RefreshButton(
+                        label = if (pastLoading) "Loading…" else "Refresh archive",
+                        enabled = !pastLoading,
+                        onClick = { if (!pastLoading) pastRefreshNonce++ },
+                    )
+                    RefreshButton(
+                        label = "Pin channel",
+                        enabled = true,
+                        onClick = {
+                            scope.launch {
+                                app.pinnedChannels.add(channel.login)
+                                Toast.makeText(ctx, "Pinned ${channel.displayName}", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                    RefreshButton(
+                        label = if (archiveFilter.isBlank()) "Filter archive" else "Filter: $archiveFilter",
+                        enabled = true,
+                        onClick = { showArchiveFilterDialog = true },
+                    )
+                }
+                val vods = pastBroadcasts
+                if (pastLoading) {
+                    Text(
+                        text = "Loading recent broadcasts…",
                         style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
                         color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
                     )
-                }
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    items(visibleVods, key = { it.id }) { broadcast ->
-                        BroadcastCard(
-                            broadcast = broadcast,
-                            resumeMs = ProgressMath.resumePosition(
-                                app.twitchVodProgress.resumePosition(broadcast.id),
-                                broadcast.lengthSeconds * 1000L,
-                            ),
-                            onClick = { onOpenBroadcast(channel.login, broadcast) },
+                } else if (pastError != null && !pastErrorFromOlderPage) {
+                    TwitchErrorRow(
+                        reason = pastError!!,
+                        onRetry = { if (!pastLoading) pastRefreshNonce++ },
+                        retryLabel = "Retry archive",
+                    )
+                } else if (vods != null && vods.isEmpty()) {
+                    Text(
+                        text = "No saved broadcasts were returned for this channel.",
+                        style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
+                        color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
+                    )
+                } else if (vods != null) {
+                    if (pastErrorFromOlderPage && pastError != null) {
+                        TwitchErrorRow(
+                            reason = pastError!!,
+                            onRetry = ::loadOlderBroadcasts,
+                            retryLabel = "Retry older broadcasts",
                         )
                     }
-                }
-                if (pastHasMore) {
-                    RefreshButton(
-                        label = if (pastLoading) "Loading older…" else "Load older broadcasts",
-                        enabled = !pastLoading,
-                        onClick = ::loadOlderBroadcasts,
+                    val visibleVods = vods.filter {
+                        archiveFilter.isBlank() || it.title.contains(archiveFilter, ignoreCase = true)
+                    }
+                    if (visibleVods.isEmpty()) {
+                        Text(
+                            text = "No archived broadcasts match \"$archiveFilter\".",
+                            style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
+                            color = androidx.tv.material3.MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
+                        )
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(visibleVods, key = { it.id }) { broadcast ->
+                            BroadcastCard(
+                                broadcast = broadcast,
+                                channelLabel = channel.login,
+                                resumeMs = ProgressMath.resumePosition(
+                                    app.twitchVodProgress.resumePosition(broadcast.id),
+                                    broadcast.lengthSeconds * 1000L,
+                                ),
+                                onClick = { onOpenBroadcast(channel.login, broadcast) },
+                            )
+                        }
+                    }
+                    if (pastHasMore && pastError == null) {
+                        RefreshButton(
+                            label = if (pastLoading) "Loading older…" else "Load older broadcasts",
+                            enabled = !pastLoading,
+                            onClick = ::loadOlderBroadcasts,
+                        )
+                    }
+                } else if (pastError != null) {
+                    TwitchErrorRow(
+                        reason = pastError!!,
+                        onRetry = { if (!pastLoading) pastRefreshNonce++ },
+                        retryLabel = "Retry archive",
                     )
                 }
             }
@@ -454,6 +547,7 @@ private fun Text(text: String, style: androidx.compose.ui.text.TextStyle, color:
 private fun TwitchErrorRow(
     reason: String,
     onRetry: () -> Unit,
+    retryLabel: String = "Retry",
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -471,7 +565,7 @@ private fun TwitchErrorRow(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        RefreshButton(label = "Retry", enabled = true, onClick = onRetry)
+        RefreshButton(label = retryLabel, enabled = true, onClick = onRetry)
     }
 }
 
@@ -527,6 +621,12 @@ private fun ChannelCard(
                 text = channel,
                 style = mt.typography.titleSmall,
                 color = if (focused) mt.colorScheme.onPrimary else mt.colorScheme.onSurface,
+            )
+            androidx.tv.material3.Text(
+                text = "OK: browse archive",
+                style = mt.typography.labelSmall,
+                color = if (focused) mt.colorScheme.onPrimary.copy(alpha = 0.85f)
+                else mt.colorScheme.onSurface.copy(alpha = 0.65f),
             )
             androidx.tv.material3.Text(
                 text = "twitch.tv/$channel",
@@ -649,6 +749,7 @@ private fun ChannelSearchCard(
 @OptIn(ExperimentalFoundationApi::class)
 private fun BroadcastCard(
     broadcast: TwitchVod,
+    channelLabel: String? = null,
     resumeMs: Long = 0L,
     onClick: () -> Unit,
 ) {
@@ -701,10 +802,13 @@ private fun BroadcastCard(
                 )
                 androidx.tv.material3.Text(
                     text = listOfNotNull(
+                        channelLabel?.takeIf { it.isNotBlank() },
                         broadcast.createdAt.substringBefore("T").takeIf { it.isNotBlank() },
                         formatVodDuration(broadcast.lengthSeconds),
                     ).joinToString(" · "),
                     style = mt.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = if (focused) mt.colorScheme.onPrimary.copy(alpha = 0.75f)
                     else mt.colorScheme.onSurface.copy(alpha = 0.6f),
                 )
