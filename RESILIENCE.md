@@ -4,7 +4,7 @@ This is the recovery and release boundary for the Android TV/VSeeBox player.
 The emulator and source build cannot substitute for playback on the physical
 box, its DNS, and its network.
 
-## v0.4.135 Twitch TV usage follow-up (2027-01-01, release candidate)
+## v0.4.135 Twitch TV usage follow-up (2027-01-01, live)
 
 - Scope: make the Twitch tab faster to use with a TV remote when browsing
   channels, returning to unfinished VODs, and paging through a long archive.
@@ -26,9 +26,20 @@ box, its DNS, and its network.
   `git diff --check` pass. No Android device or emulator is connected, so the
   physical D-pad, archive scroll, VOD resume, seek, decoder, and long-session
   checks remain Diggy's device gate.
-- Release state: v0.4.135 is prepared in the isolated worktree but has not yet
-  been pushed or published. Do not treat this candidate as live until the tag,
-  hosted APK, and updater endpoint are checked.
+- Release state: commit `3c70586` is tagged `v0.4.135` and pushed to `main`.
+  GitHub Actions run `53127380095` completed successfully and uploaded the
+  signed release asset. The non-draft, non-prerelease release is live at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.135`. Its hosted
+  `dt-streamz.apk` asset is 13,262,286 bytes with digest
+  `sha256:1e4abf69d7e935b2440a103514a33ada565f9651c071ae8634f3083283e1bdf0`.
+  The exact updater endpoint `dtman-gif/dt-streamz/releases/latest` reports
+  v0.4.135 and the same asset; the release page, APK asset, and updater API
+  returned HTTP 200 with the expected content types. The hosted APK package
+  inspection reports `com.dt.streamz`, versionCode 149, and versionName
+  0.4.135.
+- Device boundary: no Android emulator or physical VSeeBox is connected in
+  this session. The physical D-pad, archive scroll, VOD resume, seek, decoder,
+  network, and long-session checks remain Diggy's device gate.
 
 ## v0.4.134 YouTube, Twitch, and private-search boundary (2027-01-01, live)
 

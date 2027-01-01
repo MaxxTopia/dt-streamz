@@ -2,7 +2,7 @@
 
 Date: 2026-12-31
 Repository: `C:\Users\Diggy\Documents\Codex\2026-12-29\on\work\viewmaxxing-apk-task`
-Base: `origin/main` at `d40e4ee` (v0.4.134 live-verification note)
+Base: `origin/main` at `3c70586` (v0.4.135 live-verification note)
 Branch: `codex/v0.4.134-youtube-blackclover`
 
 ## v0.4.135 Twitch usage follow-up
@@ -18,10 +18,17 @@ Branch: `codex/v0.4.134-youtube-blackclover`
   refetching the same page forever. Card channel/date metadata is ellipsized.
 - `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`,
   `:app:assembleRelease`, and `git diff --check` passed before the version bump.
-- The release is still pending at this checkpoint; the physical VSeeBox and
-  real remote remain unverified. After publishing, verify the hosted APK and
-  updater metadata, then run the box path: pinned channel -> archive -> VOD ->
-  seek/back -> Continue watching -> Watch live.
+- Release commit `3c70586` is tagged `v0.4.135` and pushed to `main`. GitHub
+  Actions run `53127380095` succeeded and the hosted release is live at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.135`. The hosted
+  `dt-streamz.apk` asset is 13,262,286 bytes with digest
+  `sha256:1e4abf69d7e935b2440a103514a33ada565f9651c071ae8634f3083283e1bdf0`.
+  The updater endpoint `dtman-gif/dt-streamz/releases/latest` reports the same
+  tag and asset; release, asset, and updater API canaries returned HTTP 200.
+- The hosted APK was inspected as package `com.dt.streamz`, versionCode 149,
+  versionName 0.4.135. The physical VSeeBox and real remote remain
+  unverified. The next gate is the box path: pinned channel -> archive -> VOD
+  -> seek/back -> Continue watching -> Watch live.
 
 ## Scope and acceptance
 
@@ -83,26 +90,29 @@ Branch: `codex/v0.4.134-youtube-blackclover`
 ## Current user/device gate
 
 No physical APKBox/VSeeBox acceptance has been performed in this session.
-After the release is live, test on the box: focus the last recommendation row;
-confirm title/date visibility; finish a short YouTube video and confirm the
-next playable video starts; search `xxx` while learning is paused and confirm
-no unverified explicit cards appear; and open Black Clover Season 2 Episode 11
-to confirm the episode is listed and the picker truthfully reports Sub
-available/Dub unavailable until the upstream dub source is released. Also
+The v0.4.135 release is live; test on the box: focus the last recommendation
+row; confirm title/date visibility; finish a short YouTube video and confirm
+the next playable video starts; search `xxx` while learning is paused and
+confirm no unverified explicit cards appear; and open Black Clover Season 2
+Episode 11 to confirm the episode is listed and the picker truthfully reports
+Sub available/Dub unavailable until the upstream dub source is released. Also
 search an exact Twitch login, select the channel, open a past broadcast, seek
 briefly, return, load older broadcasts, and confirm the card metadata remains
-visible as focus moves.
+visible as focus moves. For the new Twitch path, select a pinned channel and
+confirm it browses the archive, open a VOD, return to the tab, resume it from
+Continue watching, and use the explicit Watch live action.
 
 ## Live release state
 
-- Release commit `c742959` is tagged `v0.4.134` and pushed to `main`.
-- GitHub Actions run `53123000705` succeeded. The hosted release is live at
-  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.134`; its
+- Release commit `3c70586` is tagged `v0.4.135` and pushed to `main`.
+- GitHub Actions run `53127380095` succeeded. The hosted release is live at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.135`; its
   `dt-streamz.apk` asset is 13,262,286 bytes with digest
-  `sha256:41111b5d000457e67dfaa0c87091dad9833aaa2c1cf207c300a8c44bc65edb1b`.
+  `sha256:1e4abf69d7e935b2440a103514a33ada565f9651c071ae8634f3083283e1bdf0`.
 - The `dtman-gif/dt-streamz/releases/latest` updater metadata reports
-  `v0.4.134` and the same asset. Release, asset, and updater API canaries
-  returned HTTP 200 with expected content types.
+  `v0.4.135` and the same asset. Release, asset, and updater API canaries
+  returned HTTP 200 with expected content types. Hosted package inspection
+  reports `com.dt.streamz`, versionCode 149, versionName 0.4.135.
 - The hosted release is verified; physical Android TV/D-pad/decoder/network
   acceptance is still outstanding. Twitch's first-page VOD route is verified,
   but a second-page archive request hit a Twitch integrity challenge, so full
