@@ -4,7 +4,7 @@ This is the recovery and release boundary for the Android TV/VSeeBox player.
 The emulator and source build cannot substitute for playback on the physical
 box, its DNS, and its network.
 
-## v0.4.134 YouTube, Twitch, and private-search boundary (2027-01-01, release candidate)
+## v0.4.134 YouTube, Twitch, and private-search boundary (2027-01-01, live)
 
 - Scope: repair the YouTube recommendation viewport and autoplay path, improve
   recommendation diversity, keep Black Clover Season 2 episode identity honest,
@@ -39,14 +39,22 @@ box, its DNS, and its network.
   playback token and HTTP 200 HLS manifest; the channel archive returned 12
   VODs and a usable last-edge cursor. Twitch directory search returned an
   integrity challenge, while the exact-login `user` query returned the channel.
-- Release state: versionCode 148/versionName 0.4.134 is built locally and is
-  awaiting the authorized tag push and GitHub Actions release publication.
+- Release state: versionCode 148/versionName 0.4.134 is committed as
+  `c742959`, tagged `v0.4.134`, and pushed to `main`. GitHub Actions run
+  `53123000705` completed successfully and uploaded the signed release asset.
+  The non-draft, non-prerelease release is live at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.134`. Its hosted
+  `dt-streamz.apk` asset is 13,262,286 bytes with digest
+  `sha256:41111b5d000457e67dfaa0c87091dad9833aaa2c1cf207c300a8c44bc65edb1b`.
+  The exact updater endpoint `dtman-gif/dt-streamz/releases/latest` returned
+  v0.4.134 and the same APK asset; the release page, asset, and updater API
+  returned HTTP 200 with the expected content types.
 - Device boundary: no Android emulator or physical VSeeBox is connected in
   this session. The box still owns final D-pad viewport, decoder, network,
   sustained YouTube autoplay, Twitch seek, and long-archive acceptance.
-- Best next move: publish the reviewed `v0.4.134` tag, verify the hosted APK and
-  updater metadata, then install it on the physical box and run the acceptance
-  checklist in `CONTINUITY-2026-12-31-youtube-blackclover-followup.md`.
+- Best next move: install the live `v0.4.134` APK on the physical box and run
+  the acceptance checklist in
+  `CONTINUITY-2026-12-31-youtube-blackclover-followup.md`.
 
 ## v0.4.133 TV viewport boundary repair (2026-12-29, live)
 

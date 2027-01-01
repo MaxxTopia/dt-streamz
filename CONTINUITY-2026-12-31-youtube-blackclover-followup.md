@@ -74,3 +74,21 @@ available/Dub unavailable until the upstream dub source is released. Also
 search an exact Twitch login, select the channel, open a past broadcast, seek
 briefly, return, load older broadcasts, and confirm the card metadata remains
 visible as focus moves.
+
+## Live release state
+
+- Release commit `c742959` is tagged `v0.4.134` and pushed to `main`.
+- GitHub Actions run `53123000705` succeeded. The hosted release is live at
+  `https://github.com/MaxxTopia/dt-streamz/releases/tag/v0.4.134`; its
+  `dt-streamz.apk` asset is 13,262,286 bytes with digest
+  `sha256:41111b5d000457e67dfaa0c87091dad9833aaa2c1cf207c300a8c44bc65edb1b`.
+- The `dtman-gif/dt-streamz/releases/latest` updater metadata reports
+  `v0.4.134` and the same asset. Release, asset, and updater API canaries
+  returned HTTP 200 with expected content types.
+- The hosted release is verified; physical Android TV/D-pad/decoder/network
+  acceptance is still outstanding. Twitch's first-page VOD route is verified,
+  but a second-page archive request hit a Twitch integrity challenge, so full
+  long-archive acceptance remains outstanding.
+- The private explicit `xxx` index remains empty because no candidate passed
+  the live playback admission probes. This is intentional and preserves the
+  user's rule that titles without playback must not be added.
